@@ -1,0 +1,23 @@
+{
+  "files": [
+    "actions.h",
+    "fonts.h",
+    "images.c",
+    "images.h",
+    "screens.c",
+    "screens.h",
+    "structs.h",
+    "styles.c",
+    "styles.h",
+    "ui.c",
+    "ui.h",
+    "ui_font_optimus.c",
+    "ui_font_optimus_40.c",
+    "ui_font_optimus_90.c",
+    "ui_image_bg.c",
+    "ui_image_bg_settings.c",
+    "ui_image_button.c",
+    "ui_image_connected.c",
+    "vars.h"
+  ]
+}

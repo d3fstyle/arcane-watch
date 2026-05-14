@@ -1,0 +1,326 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+#include <lvgl.h>
+#include <Arduino_GFX_Library.h>
+#include <Arduino_DriveBus_Library.h>
+#include <esp_heap_caps.h>
+
+#include "pin_config.h"
+#include <SensorRtcHelper.hpp>
+#include <XPowersLib.h>
+#include "ui/ui.h"
+#include "ui/vars.h"
+
+static uint32_t screen_width;
+static uint32_t screen_height;
+static uint32_t draw_buffer_pixels;
+static lv_display_t *display = nullptr;
+static lv_color_t *draw_buffer = nullptr;
+static XPowersPMU power;
+static bool power_ready = false;
+static SensorRtcHelper rtc;
+static bool rtc_ready = false;
+static uint32_t last_rtc_sync_ms = 0;
+static int last_rtc_synced_minute = -1;
+
+static char battery_level_text[16] = "--%";
+static char watch_time_text[16] = "--:--";
+static char date_value_text[24] = "--- --";
+
+Arduino_DataBus *bus = new Arduino_ESP32QSPI(
+    LCD_CS,
+    LCD_SCLK,
+    LCD_SDIO0,
+    LCD_SDIO1,
+    LCD_SDIO2,
+    LCD_SDIO3);
+
+Arduino_GFX *gfx = new Arduino_CO5300(
+    bus,
+    LCD_RESET,
+    0,
+    LCD_WIDTH,
+    LCD_HEIGHT,
+    22,
+    0,
+    0,
+    0);
+
+std::shared_ptr<Arduino_IIC_DriveBus> i2c_bus =
+    std::make_shared<Arduino_HWIIC>(IIC_SDA, IIC_SCL, &Wire);
+
+void touch_interrupt_handler();
+
+std::unique_ptr<Arduino_IIC> touch(new Arduino_FT3x68(
+    i2c_bus,
+    FT3168_DEVICE_ADDRESS,
+    DRIVEBUS_DEFAULT_VALUE,
+    TP_INT,
+    touch_interrupt_handler));
+
+void touch_interrupt_handler() {
+    touch->IIC_Interrupt_Flag = true;
+}
+
+static uint32_t lv_tick_millis() {
+    return millis();
+}
+
+static void flush_display(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    uint32_t width = lv_area_get_width(area);
+    uint32_t height = lv_area_get_height(area);
+
+    gfx->draw16bitRGBBitmap(area->x1, area->y1, reinterpret_cast<uint16_t *>(px_map), width, height);
+    lv_display_flush_ready(disp);
+}
+
+static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
+    LV_UNUSED(indev);
+
+    if (!touch->IIC_Interrupt_Flag) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+
+    touch->IIC_Interrupt_Flag = false;
+
+    data->point.x = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
+    data->point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
+    data->state = LV_INDEV_STATE_PRESSED;
+}
+
+static void rounder_event_cb(lv_event_t *e) {
+    lv_area_t *area = static_cast<lv_area_t *>(lv_event_get_param(e));
+
+    area->x1 = (area->x1 >> 1) << 1;
+    area->y1 = (area->y1 >> 1) << 1;
+    area->x2 = ((area->x2 >> 1) << 1) + 1;
+    area->y2 = ((area->y2 >> 1) << 1) + 1;
+}
+
+static void init_fallback_time() {
+    tm build_time = {};
+    const char *parsed = strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &build_time);
+    if (!parsed) {
+        return;
+    }
+
+    time_t now = time(nullptr);
+    if (now > 946684800) {
+        return;
+    }
+
+    time_t compiled_at = mktime(&build_time);
+    if (compiled_at <= 0) {
+        return;
+    }
+
+    timeval tv = {
+        .tv_sec = compiled_at,
+        .tv_usec = 0,
+    };
+    settimeofday(&tv, nullptr);
+}
+
+static bool has_valid_system_time() {
+    return time(nullptr) > 946684800;
+}
+
+static bool is_reasonable_rtc_time(const RTC_DateTime &date_time) {
+    return date_time.getYear() >= 2024 &&
+           date_time.getYear() < 2100 &&
+           date_time.getMonth() >= 1 && date_time.getMonth() <= 12 &&
+           date_time.getDay() >= 1 && date_time.getDay() <= 31 &&
+           date_time.getHour() <= 23 &&
+           date_time.getMinute() <= 59 &&
+           date_time.getSecond() <= 59;
+}
+
+static void sync_system_time_from_rtc() {
+    if (!rtc_ready) {
+        return;
+    }
+
+    RTC_DateTime rtc_time = rtc.getDateTime();
+    if (!is_reasonable_rtc_time(rtc_time)) {
+        return;
+    }
+
+    tm tm_value = rtc_time.toUnixTime();
+    time_t unix_time = mktime(&tm_value);
+    if (unix_time <= 0) {
+        return;
+    }
+
+    timeval tv = {
+        .tv_sec = unix_time,
+        .tv_usec = 0,
+    };
+    settimeofday(&tv, nullptr);
+}
+
+static void sync_rtc_from_system_time(bool force) {
+    if (!rtc_ready || !has_valid_system_time()) {
+        return;
+    }
+
+    time_t now = time(nullptr);
+    tm local_time = {};
+    if (!localtime_r(&now, &local_time)) {
+        return;
+    }
+
+    if (!force && last_rtc_synced_minute == local_time.tm_min) {
+        return;
+    }
+
+    rtc.setDateTime(RTC_DateTime(local_time));
+    last_rtc_synced_minute = local_time.tm_min;
+}
+
+static void init_rtc_time() {
+    rtc_ready = rtc.begin(Wire, IIC_SDA, IIC_SCL);
+    if (!rtc_ready) {
+        Serial.println("RTC init failed");
+        init_fallback_time();
+        return;
+    }
+
+    Serial.printf("RTC detected: %s\n", rtc.getChipName());
+
+    sync_system_time_from_rtc();
+
+    if (!has_valid_system_time()) {
+        init_fallback_time();
+    }
+
+    sync_rtc_from_system_time(true);
+}
+
+static void periodic_rtc_sync() {
+    if (!rtc_ready) {
+        return;
+    }
+
+    uint32_t now_ms = millis();
+    if (now_ms - last_rtc_sync_ms < 1000) {
+        return;
+    }
+
+    last_rtc_sync_ms = now_ms;
+    sync_rtc_from_system_time(false);
+}
+
+static void update_watch_strings() {
+    time_t now = time(nullptr);
+    tm local_time = {};
+
+    if (now > 946684800 && localtime_r(&now, &local_time)) {
+        strftime(watch_time_text, sizeof(watch_time_text), "%H:%M", &local_time);
+        strftime(date_value_text, sizeof(date_value_text), "%d %b", &local_time);
+    } else {
+        strncpy(watch_time_text, "--:--", sizeof(watch_time_text));
+        strncpy(date_value_text, "--- --", sizeof(date_value_text));
+    }
+
+    if (power_ready && power.isBatteryConnect()) {
+        snprintf(battery_level_text, sizeof(battery_level_text), "%d%%", power.getBatteryPercent());
+    } else {
+        strncpy(battery_level_text, "--%", sizeof(battery_level_text));
+    }
+}
+
+extern "C" const char *get_var__battery_level_() {
+    update_watch_strings();
+    return battery_level_text;
+}
+
+extern "C" const char *get_var__watch_time_() {
+    update_watch_strings();
+    return watch_time_text;
+}
+
+extern "C" const char *get_var__date_value_() {
+    update_watch_strings();
+    return date_value_text;
+}
+
+void setup() {
+    Serial.begin(115200);
+    delay(200);
+
+    if (!gfx->begin()) {
+        Serial.println("gfx->begin() failed");
+        while (true) {
+            delay(1000);
+        }
+    }
+
+    gfx->fillScreen(RGB565_BLACK);
+
+    Wire.begin(IIC_SDA, IIC_SCL);
+
+    power_ready = power.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+    if (!power_ready) {
+        Serial.println("PMU init failed");
+    }
+
+    init_rtc_time();
+
+    while (!touch->begin()) {
+        Serial.println("FT3168 init failed, retrying...");
+        delay(1000);
+    }
+
+    touch->IIC_Write_Device_State(
+        Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
+        Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+
+    lv_init();
+    lv_tick_set_cb(lv_tick_millis);
+
+    screen_width = gfx->width();
+    screen_height = gfx->height();
+    draw_buffer_pixels = screen_width * 40;
+
+    draw_buffer = static_cast<lv_color_t *>(
+        heap_caps_malloc(draw_buffer_pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!draw_buffer) {
+        draw_buffer = static_cast<lv_color_t *>(
+            heap_caps_malloc(draw_buffer_pixels * sizeof(lv_color_t), MALLOC_CAP_8BIT));
+    }
+
+    if (!draw_buffer) {
+        Serial.println("LVGL draw buffer allocation failed");
+        while (true) {
+            delay(1000);
+        }
+    }
+
+    display = lv_display_create(screen_width, screen_height);
+    lv_display_set_flush_cb(display, flush_display);
+    lv_display_set_buffers(
+        display,
+        draw_buffer,
+        nullptr,
+        draw_buffer_pixels * sizeof(lv_color_t),
+        LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_add_event_cb(display, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
+
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, read_touch);
+
+    ui_init();
+    Serial.println("UI ready");
+}
+
+void loop() {
+    periodic_rtc_sync();
+    ui_tick();
+    lv_timer_handler();
+    delay(5);
+}
