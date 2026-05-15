@@ -4,6 +4,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <WiFi.h>
+#include <esp_sleep.h>
 #include <esp_sntp.h>
 #include <lvgl.h>
 #include <Arduino_GFX_Library.h>
@@ -27,14 +28,20 @@ static SensorRtcHelper rtc;
 static bool rtc_ready = false;
 static uint32_t last_rtc_sync_ms = 0;
 static int last_rtc_synced_minute = -1;
+static uint32_t last_user_activity_ms = 0;
+static bool light_sleep_pending = false;
+static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 
 static const char *wifi_ssid = "Sectumsempra";
 static const char *wifi_password = "AD02NE06D16EF";
 static const char *ntp_server = "time.cloudflare.com";
+static const char *madrid_tz = "CET-1CEST,M3.5.0/2,M10.5.0/3";
+static constexpr uint32_t light_sleep_idle_ms = 10000;
 
-static char battery_level_text[16] = "--%";
+static char battery_level_text[16] = "--";
 static char watch_time_text[16] = "--:--";
 static char date_value_text[24] = "--- --";
+static int battery_percent = -1;
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS,
@@ -71,6 +78,18 @@ void touch_interrupt_handler() {
     touch->IIC_Interrupt_Flag = true;
 }
 
+static void mark_user_activity() {
+    last_user_activity_ms = millis();
+    light_sleep_pending = false;
+}
+
+extern "C" void enter_deep_sleep();
+extern "C" void sync_ntp_now();
+
+static bool should_sync_ntp_at_boot() {
+    return boot_wakeup_cause == ESP_SLEEP_WAKEUP_UNDEFINED;
+}
+
 static uint32_t lv_tick_millis() {
     return millis();
 }
@@ -97,6 +116,7 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
         last_point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
         last_touch_ms = millis();
         touching = true;
+        mark_user_activity();
     } else if (touching && millis() - last_touch_ms > 80) {
         touching = false;
     }
@@ -230,6 +250,9 @@ static void sync_time_from_wifi() {
     constexpr uint32_t wifi_connect_timeout_ms = 15000;
     constexpr uint32_t ntp_sync_timeout_ms = 15000;
 
+    setenv("TZ", madrid_tz, 1);
+    tzset();
+
     WiFi.mode(WIFI_STA);
     WiFi.begin(wifi_ssid, wifi_password);
     Serial.printf("Connecting to WiFi SSID: %s\n", wifi_ssid);
@@ -248,7 +271,7 @@ static void sync_time_from_wifi() {
         Serial.printf("Time before NTP: %s (%lld)\n", initial_time_text, static_cast<long long>(initial_time));
 
         esp_sntp_stop();
-        configTime(0, 0, ntp_server);
+        configTzTime(madrid_tz, ntp_server);
 
         started_at = millis();
         while (millis() - started_at < ntp_sync_timeout_ms) {
@@ -332,15 +355,74 @@ static void update_watch_strings() {
     }
 
     if (power_ready && power.isBatteryConnect()) {
-        snprintf(battery_level_text, sizeof(battery_level_text), "%d%%", power.getBatteryPercent());
+        battery_percent = power.getBatteryPercent();
+        snprintf(battery_level_text, sizeof(battery_level_text), "%d%%", battery_percent);
     } else {
-        strncpy(battery_level_text, "--%", sizeof(battery_level_text));
+        battery_percent = -1;
+        strncpy(battery_level_text, "--", sizeof(battery_level_text));
     }
+}
+
+static void suspend_display_for_sleep() {
+    gfx->fillScreen(RGB565_BLACK);
+    gfx->displayOff();
+}
+
+static void resume_display_after_sleep() {
+    gfx->displayOn();
+    gfx->fillScreen(RGB565_BLACK);
+
+    if (display) {
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(display);
+    }
+}
+
+static void enter_light_sleep_if_idle() {
+    if (millis() - last_user_activity_ms < light_sleep_idle_ms || light_sleep_pending) {
+        return;
+    }
+
+    light_sleep_pending = true;
+    Serial.println("Entering light sleep");
+
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    gpio_wakeup_enable(static_cast<gpio_num_t>(TP_INT), GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+
+    suspend_display_for_sleep();
+    delay(20);
+    esp_light_sleep_start();
+
+    resume_display_after_sleep();
+    touch->IIC_Interrupt_Flag = false;
+    Serial.printf("Woke from light sleep, cause=%d\n", esp_sleep_get_wakeup_cause());
+    mark_user_activity();
+}
+
+extern "C" void enter_deep_sleep() {
+    Serial.println("Entering deep sleep");
+
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    pinMode(WAKE_BUTTON_GPIO, INPUT_PULLUP);
+    esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(WAKE_BUTTON_GPIO), 0);
+
+    delay(50);
+    esp_deep_sleep_start();
+}
+
+extern "C" void sync_ntp_now() {
+    mark_user_activity();
+    sync_time_from_wifi();
 }
 
 extern "C" const char *get_var__battery_level_() {
     update_watch_strings();
     return battery_level_text;
+}
+
+extern "C" bool get_var__battery_cable_connected_() {
+    return power_ready && power.isVbusIn();
 }
 
 extern "C" const char *get_var__watch_time_() {
@@ -353,9 +435,35 @@ extern "C" const char *get_var__date_value_() {
     return date_value_text;
 }
 
+extern "C" const char *get_var__wifi_ssid_() {
+    return wifi_ssid;
+}
+
+extern "C" bool get_var__battery_percent____20() {
+    update_watch_strings();
+    return battery_percent < 20;
+}
+
+extern "C" bool get_var__battery_percent____60() {
+    update_watch_strings();
+    return battery_percent < 60;
+}
+
+extern "C" bool get_var__battery_percent____90() {
+    update_watch_strings();
+    return battery_percent < 90;
+}
+
 void setup() {
     Serial.begin(115200);
     delay(200);
+    boot_wakeup_cause = esp_sleep_get_wakeup_cause();
+    setenv("TZ", madrid_tz, 1);
+    tzset();
+    mark_user_activity();
+
+    pinMode(TP_INT, INPUT_PULLUP);
+    pinMode(WAKE_BUTTON_GPIO, INPUT_PULLUP);
 
     if (!gfx->begin()) {
         Serial.println("gfx->begin() failed");
@@ -374,7 +482,11 @@ void setup() {
     }
 
     init_rtc_time();
-    sync_time_from_wifi();
+    if (should_sync_ntp_at_boot()) {
+        sync_time_from_wifi();
+    } else {
+        Serial.printf("Skipping NTP sync after wakeup cause=%d\n", boot_wakeup_cause);
+    }
 
     while (!touch->begin()) {
         Serial.println("FT3168 init failed, retrying...");
@@ -428,6 +540,8 @@ void setup() {
 void loop() {
     periodic_rtc_sync();
     ui_tick();
+    action_update_battery_style(nullptr);
     lv_timer_handler();
+    enter_light_sleep_if_idle();
     delay(5);
 }

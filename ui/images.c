@@ -1,7 +1,8 @@
 #include "images.h"
 
-const ext_img_desc_t images[3] = {
-    { "bg", &img_bg },
+const ext_img_desc_t images[4] = {
     { "bg_settings", &img_bg_settings },
     { "button", &img_button },
+    { "battery_slice", &img_battery_slice },
+    { "bg", &img_bg },
 };

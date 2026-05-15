@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-extern const lv_font_t ui_font_optimus;
 extern const lv_font_t ui_font_optimus_90;
 extern const lv_font_t ui_font_optimus_40;
+extern const lv_font_t ui_font_optimus_20;
 
 #ifndef EXT_FONT_DESC_T
 #define EXT_FONT_DESC_T
