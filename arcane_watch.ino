@@ -3,6 +3,8 @@
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
+#include <WiFi.h>
+#include <esp_sntp.h>
 #include <lvgl.h>
 #include <Arduino_GFX_Library.h>
 #include <Arduino_DriveBus_Library.h>
@@ -25,6 +27,10 @@ static SensorRtcHelper rtc;
 static bool rtc_ready = false;
 static uint32_t last_rtc_sync_ms = 0;
 static int last_rtc_synced_minute = -1;
+
+static const char *wifi_ssid = "Sectumsempra";
+static const char *wifi_password = "AD02NE06D16EF";
+static const char *ntp_server = "time.cloudflare.com";
 
 static char battery_level_text[16] = "--%";
 static char watch_time_text[16] = "--:--";
@@ -136,6 +142,38 @@ static bool has_valid_system_time() {
     return time(nullptr) > 946684800;
 }
 
+static void format_time_value(time_t value, char *buffer, size_t buffer_size) {
+    tm local_time = {};
+    if (value > 0 && localtime_r(&value, &local_time)) {
+        strftime(buffer, buffer_size, "%Y-%m-%d %H:%M:%S", &local_time);
+        return;
+    }
+
+    strncpy(buffer, "invalid", buffer_size);
+    buffer[buffer_size - 1] = '\0';
+}
+
+static const char *wifi_status_to_string(wl_status_t status) {
+    switch (status) {
+        case WL_IDLE_STATUS:
+            return "idle";
+        case WL_NO_SSID_AVAIL:
+            return "ssid not available";
+        case WL_SCAN_COMPLETED:
+            return "scan completed";
+        case WL_CONNECTED:
+            return "connected";
+        case WL_CONNECT_FAILED:
+            return "connect failed";
+        case WL_CONNECTION_LOST:
+            return "connection lost";
+        case WL_DISCONNECTED:
+            return "disconnected";
+        default:
+            return "unknown";
+    }
+}
+
 static bool is_reasonable_rtc_time(const RTC_DateTime &date_time) {
     return date_time.getYear() >= 2024 &&
            date_time.getYear() < 2100 &&
@@ -186,6 +224,66 @@ static void sync_rtc_from_system_time(bool force) {
 
     rtc.setDateTime(RTC_DateTime(local_time));
     last_rtc_synced_minute = local_time.tm_min;
+}
+
+static void sync_time_from_wifi() {
+    constexpr uint32_t wifi_connect_timeout_ms = 15000;
+    constexpr uint32_t ntp_sync_timeout_ms = 15000;
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(wifi_ssid, wifi_password);
+    Serial.printf("Connecting to WiFi SSID: %s\n", wifi_ssid);
+
+    uint32_t started_at = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - started_at < wifi_connect_timeout_ms) {
+        delay(250);
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+        time_t initial_time = time(nullptr);
+        char initial_time_text[24] = {};
+        format_time_value(initial_time, initial_time_text, sizeof(initial_time_text));
+
+        Serial.printf("WiFi connected, syncing time with NTP via %s\n", ntp_server);
+        Serial.printf("Time before NTP: %s (%lld)\n", initial_time_text, static_cast<long long>(initial_time));
+
+        esp_sntp_stop();
+        configTime(0, 0, ntp_server);
+
+        started_at = millis();
+        while (millis() - started_at < ntp_sync_timeout_ms) {
+            if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && has_valid_system_time()) {
+                break;
+            }
+            delay(250);
+        }
+
+        time_t synced_time = time(nullptr);
+        char synced_time_text[24] = {};
+        format_time_value(synced_time, synced_time_text, sizeof(synced_time_text));
+
+        if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && has_valid_system_time()) {
+            Serial.printf("NTP time sync complete: %s (%lld)\n", synced_time_text, static_cast<long long>(synced_time));
+            sync_rtc_from_system_time(true);
+        } else {
+            Serial.printf(
+                "NTP time sync timed out using %s, current time: %s (%lld)\n",
+                ntp_server,
+                synced_time_text,
+                static_cast<long long>(synced_time));
+        }
+    } else {
+        wl_status_t status = WiFi.status();
+        Serial.printf(
+            "WiFi connection failed, status=%d (%s)\n",
+            static_cast<int>(status),
+            wifi_status_to_string(status));
+    }
+
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    Wire.begin(IIC_SDA, IIC_SCL);
+    Serial.println("WiFi powered off");
 }
 
 static void init_rtc_time() {
@@ -276,6 +374,7 @@ void setup() {
     }
 
     init_rtc_time();
+    sync_time_from_wifi();
 
     while (!touch->begin()) {
         Serial.println("FT3168 init failed, retrying...");
