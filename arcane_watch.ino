@@ -12,7 +12,7 @@
 #include <SensorRtcHelper.hpp>
 #include <XPowersLib.h>
 #include "ui/ui.h"
-#include "ui/vars.h"
+#include "ui_bindings.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -80,16 +80,23 @@ static void flush_display(lv_display_t *disp, const lv_area_t *area, uint8_t *px
 static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
     LV_UNUSED(indev);
 
-    if (!touch->IIC_Interrupt_Flag) {
-        data->state = LV_INDEV_STATE_RELEASED;
-        return;
+    static lv_point_t last_point = {0, 0};
+    static uint32_t last_touch_ms = 0;
+    static bool touching = false;
+
+    if (touch->IIC_Interrupt_Flag) {
+        touch->IIC_Interrupt_Flag = false;
+
+        last_point.x = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
+        last_point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
+        last_touch_ms = millis();
+        touching = true;
+    } else if (touching && millis() - last_touch_ms > 80) {
+        touching = false;
     }
 
-    touch->IIC_Interrupt_Flag = false;
-
-    data->point.x = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
-    data->point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
-    data->state = LV_INDEV_STATE_PRESSED;
+    data->point = last_point;
+    data->state = touching ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static void rounder_event_cb(lv_event_t *e) {
@@ -315,6 +322,7 @@ void setup() {
     lv_indev_set_read_cb(indev, read_touch);
 
     ui_init();
+    bind_manual_ui_events();
     Serial.println("UI ready");
 }
 

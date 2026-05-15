@@ -18,10 +18,6 @@ enum FlowGlobalVariables {
 
 // Native global variables
 
-const char *get_var__battery_level_();
-const char *get_var__watch_time_();
-const char *get_var__date_value_();
-
 #ifdef __cplusplus
 }
 #endif

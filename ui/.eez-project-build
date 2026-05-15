@@ -17,7 +17,6 @@
     "ui_image_bg.c",
     "ui_image_bg_settings.c",
     "ui_image_button.c",
-    "ui_image_connected.c",
     "vars.h"
   ]
 }

@@ -24,7 +24,6 @@ typedef struct _objects_t {
     lv_obj_t *date_value;
     lv_obj_t *battery_level;
     lv_obj_t *watch_time;
-    lv_obj_t *connected;
     lv_obj_t *bg_settings;
     lv_obj_t *wifi_menu_label;
 } objects_t;
