@@ -13,14 +13,12 @@ enum ScreensEnum {
     _SCREEN_ID_FIRST = 1,
     SCREEN_ID_WATCH = 1,
     SCREEN_ID_SETTINGS = 2,
-    SCREEN_ID_WIFI_SETTINGS = 3,
-    _SCREEN_ID_LAST = 3
+    _SCREEN_ID_LAST = 2
 };
 
 typedef struct _objects_t {
     lv_obj_t *watch;
     lv_obj_t *settings;
-    lv_obj_t *wifi_settings;
     lv_obj_t *watch_container;
     lv_obj_t *background;
     lv_obj_t *date_value;
@@ -29,13 +27,12 @@ typedef struct _objects_t {
     lv_obj_t *battery_30;
     lv_obj_t *battery_66;
     lv_obj_t *battery_100;
+    lv_obj_t *connected;
     lv_obj_t *bg_settings;
     lv_obj_t *settings_ntp_button;
     lv_obj_t *ntp_button_label;
     lv_obj_t *settings_sleep_button;
     lv_obj_t *sleep_button_label;
-    lv_obj_t *bg_settings_1;
-    lv_obj_t *obj0;
 } objects_t;
 
 extern objects_t objects;
@@ -45,9 +42,6 @@ void tick_screen_watch();
 
 void create_screen_settings();
 void tick_screen_settings();
-
-void create_screen_wifi_settings();
-void tick_screen_wifi_settings();
 
 void tick_screen_by_id(enum ScreensEnum screenId);
 void tick_screen(int screen_index);

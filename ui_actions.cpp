@@ -43,9 +43,8 @@ extern "C" void bind_manual_ui_events() {
 
     bind_swipe_navigation(objects.settings);
     bind_swipe_navigation(objects.bg_settings);
-    bind_swipe_navigation(objects.wifi_settings);
-    bind_swipe_navigation(objects.bg_settings_1);
-    bind_swipe_navigation(objects.obj0);
+    bind_swipe_navigation(objects.settings_ntp_button);
+    bind_swipe_navigation(objects.settings_sleep_button);
 }
 
 extern "C" void action_go_to_deep_sleep(lv_event_t *e) {

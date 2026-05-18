@@ -4,6 +4,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <WiFi.h>
+#include <esp32-hal-bt.h>
 #include <esp_sleep.h>
 #include <esp_sntp.h>
 #include <lvgl.h>
@@ -93,6 +94,14 @@ void touch_interrupt_handler() {
 static void mark_user_activity() {
     last_user_activity_ms = millis();
     light_sleep_pending = false;
+}
+
+static bool is_wifi_enabled() {
+    return WiFi.getMode() != WIFI_OFF;
+}
+
+static bool is_bluetooth_enabled() {
+    return btStarted();
 }
 
 extern "C" void enter_deep_sleep();
@@ -469,6 +478,10 @@ extern "C" const char *get_var__date_value_() {
 
 extern "C" const char *get_var__wifi_ssid_() {
     return wifi_ssid;
+}
+
+extern "C" bool get_var__is_connected_() {
+    return !(is_wifi_enabled() || is_bluetooth_enabled());
 }
 
 extern "C" bool get_var__battery_percent____20() {

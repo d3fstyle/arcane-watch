@@ -11,6 +11,7 @@ bool get_var__battery_cable_connected_();
 const char *get_var__watch_time_();
 const char *get_var__date_value_();
 const char *get_var__wifi_ssid_();
+bool get_var__is_connected_();
 bool get_var__battery_percent____20();
 bool get_var__battery_percent____60();
 bool get_var__battery_percent____90();

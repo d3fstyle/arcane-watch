@@ -11,6 +11,7 @@ extern const lv_img_dsc_t img_bg_settings;
 extern const lv_img_dsc_t img_button;
 extern const lv_img_dsc_t img_battery_slice;
 extern const lv_img_dsc_t img_bg;
+extern const lv_img_dsc_t img_connected;
 
 #ifndef EXT_IMG_DESC_T
 #define EXT_IMG_DESC_T
@@ -20,7 +21,7 @@ typedef struct _ext_img_desc_t {
 } ext_img_desc_t;
 #endif
 
-extern const ext_img_desc_t images[4];
+extern const ext_img_desc_t images[5];
 
 #ifdef __cplusplus
 }
