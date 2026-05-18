@@ -32,11 +32,23 @@ static uint32_t last_user_activity_ms = 0;
 static bool light_sleep_pending = false;
 static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 
+enum class TimeSyncState {
+    idle,
+    wifi_connecting,
+    ntp_waiting,
+};
+
+static TimeSyncState time_sync_state = TimeSyncState::idle;
+static uint32_t time_sync_started_at_ms = 0;
+static bool time_sync_requested = false;
+
 static const char *wifi_ssid = "Sectumsempra";
 static const char *wifi_password = "AD02NE06D16EF";
 static const char *ntp_server = "time.cloudflare.com";
 static const char *madrid_tz = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr uint32_t light_sleep_idle_ms = 10000;
+static constexpr uint32_t wifi_connect_timeout_ms = 15000;
+static constexpr uint32_t ntp_sync_timeout_ms = 15000;
 
 static char battery_level_text[16] = "--";
 static char watch_time_text[16] = "--:--";
@@ -246,67 +258,87 @@ static void sync_rtc_from_system_time(bool force) {
     last_rtc_synced_minute = local_time.tm_min;
 }
 
-static void sync_time_from_wifi() {
-    constexpr uint32_t wifi_connect_timeout_ms = 15000;
-    constexpr uint32_t ntp_sync_timeout_ms = 15000;
+static void finish_time_sync() {
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    Wire.begin(IIC_SDA, IIC_SCL);
+    time_sync_state = TimeSyncState::idle;
+    Serial.println("WiFi powered off");
+}
 
+static void request_time_sync_from_wifi() {
+    time_sync_requested = true;
+}
+
+static void process_time_sync_from_wifi() {
     setenv("TZ", madrid_tz, 1);
     tzset();
 
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(wifi_ssid, wifi_password);
-    Serial.printf("Connecting to WiFi SSID: %s\n", wifi_ssid);
-
-    uint32_t started_at = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - started_at < wifi_connect_timeout_ms) {
-        delay(250);
-    }
-
-    if (WiFi.status() == WL_CONNECTED) {
-        time_t initial_time = time(nullptr);
-        char initial_time_text[24] = {};
-        format_time_value(initial_time, initial_time_text, sizeof(initial_time_text));
-
-        Serial.printf("WiFi connected, syncing time with NTP via %s\n", ntp_server);
-        Serial.printf("Time before NTP: %s (%lld)\n", initial_time_text, static_cast<long long>(initial_time));
-
-        esp_sntp_stop();
-        configTzTime(madrid_tz, ntp_server);
-
-        started_at = millis();
-        while (millis() - started_at < ntp_sync_timeout_ms) {
-            if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && has_valid_system_time()) {
-                break;
-            }
-            delay(250);
+    if (time_sync_state == TimeSyncState::idle) {
+        if (!time_sync_requested) {
+            return;
         }
 
-        time_t synced_time = time(nullptr);
-        char synced_time_text[24] = {};
-        format_time_value(synced_time, synced_time_text, sizeof(synced_time_text));
+        time_sync_requested = false;
+        WiFi.mode(WIFI_STA);
+        WiFi.begin(wifi_ssid, wifi_password);
+        time_sync_started_at_ms = millis();
+        time_sync_state = TimeSyncState::wifi_connecting;
+        Serial.printf("Connecting to WiFi SSID: %s\n", wifi_ssid);
+        return;
+    }
 
+    if (time_sync_state == TimeSyncState::wifi_connecting) {
+        if (WiFi.status() == WL_CONNECTED) {
+            time_t initial_time = time(nullptr);
+            char initial_time_text[24] = {};
+            format_time_value(initial_time, initial_time_text, sizeof(initial_time_text));
+
+            Serial.printf("WiFi connected, syncing time with NTP via %s\n", ntp_server);
+            Serial.printf("Time before NTP: %s (%lld)\n", initial_time_text, static_cast<long long>(initial_time));
+
+            esp_sntp_stop();
+            configTzTime(madrid_tz, ntp_server);
+            time_sync_started_at_ms = millis();
+            time_sync_state = TimeSyncState::ntp_waiting;
+            return;
+        }
+
+        if (millis() - time_sync_started_at_ms >= wifi_connect_timeout_ms) {
+            wl_status_t status = WiFi.status();
+            Serial.printf(
+                "WiFi connection failed, status=%d (%s)\n",
+                static_cast<int>(status),
+                wifi_status_to_string(status));
+            finish_time_sync();
+        }
+
+        return;
+    }
+
+    if (time_sync_state == TimeSyncState::ntp_waiting) {
         if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && has_valid_system_time()) {
+            time_t synced_time = time(nullptr);
+            char synced_time_text[24] = {};
+            format_time_value(synced_time, synced_time_text, sizeof(synced_time_text));
             Serial.printf("NTP time sync complete: %s (%lld)\n", synced_time_text, static_cast<long long>(synced_time));
             sync_rtc_from_system_time(true);
-        } else {
+            finish_time_sync();
+            return;
+        }
+
+        if (millis() - time_sync_started_at_ms >= ntp_sync_timeout_ms) {
+            time_t synced_time = time(nullptr);
+            char synced_time_text[24] = {};
+            format_time_value(synced_time, synced_time_text, sizeof(synced_time_text));
             Serial.printf(
                 "NTP time sync timed out using %s, current time: %s (%lld)\n",
                 ntp_server,
                 synced_time_text,
                 static_cast<long long>(synced_time));
+            finish_time_sync();
         }
-    } else {
-        wl_status_t status = WiFi.status();
-        Serial.printf(
-            "WiFi connection failed, status=%d (%s)\n",
-            static_cast<int>(status),
-            wifi_status_to_string(status));
     }
-
-    WiFi.disconnect(true, true);
-    WiFi.mode(WIFI_OFF);
-    Wire.begin(IIC_SDA, IIC_SCL);
-    Serial.println("WiFi powered off");
 }
 
 static void init_rtc_time() {
@@ -413,7 +445,7 @@ extern "C" void enter_deep_sleep() {
 
 extern "C" void sync_ntp_now() {
     mark_user_activity();
-    sync_time_from_wifi();
+    request_time_sync_from_wifi();
 }
 
 extern "C" const char *get_var__battery_level_() {
@@ -482,9 +514,7 @@ void setup() {
     }
 
     init_rtc_time();
-    if (should_sync_ntp_at_boot()) {
-        sync_time_from_wifi();
-    } else {
+    if (!should_sync_ntp_at_boot()) {
         Serial.printf("Skipping NTP sync after wakeup cause=%d\n", boot_wakeup_cause);
     }
 
@@ -535,10 +565,15 @@ void setup() {
     ui_init();
     bind_manual_ui_events();
     Serial.println("UI ready");
+
+    if (should_sync_ntp_at_boot()) {
+        request_time_sync_from_wifi();
+    }
 }
 
 void loop() {
     periodic_rtc_sync();
+    process_time_sync_from_wifi();
     ui_tick();
     action_update_battery_style(nullptr);
     lv_timer_handler();
