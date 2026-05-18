@@ -20,6 +20,7 @@ void action_change_screen(lv_event_t *e);
 void action_go_to_deep_sleep(lv_event_t *e);
 void action_sync_ntp(lv_event_t *e);
 void action_update_battery_style(lv_event_t *e);
+void adjust_watch_brightness(int delta);
 void bind_manual_ui_events();
 
 #ifdef __cplusplus

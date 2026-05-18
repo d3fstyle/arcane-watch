@@ -6,6 +6,9 @@
 extern "C" void action_change_screen(lv_event_t *e);
 extern "C" void enter_deep_sleep();
 extern "C" void sync_ntp_now();
+extern "C" void adjust_watch_brightness(int delta);
+
+static constexpr int kWatchBrightnessStep = 32;
 
 static void bind_swipe_navigation(lv_obj_t *obj) {
     if (!obj) {
@@ -26,7 +29,11 @@ extern "C" void action_change_screen(lv_event_t *e) {
     lv_dir_t dir = lv_indev_get_gesture_dir(input);
     lv_obj_t *current_screen = lv_scr_act();
 
-    if (dir == LV_DIR_LEFT && current_screen == objects.watch) {
+    if (current_screen == objects.watch && dir == LV_DIR_TOP) {
+        adjust_watch_brightness(kWatchBrightnessStep);
+    } else if (current_screen == objects.watch && dir == LV_DIR_BOTTOM) {
+        adjust_watch_brightness(-kWatchBrightnessStep);
+    } else if (dir == LV_DIR_LEFT && current_screen == objects.watch) {
         loadScreen(SCREEN_ID_SETTINGS);
     } else if (dir == LV_DIR_RIGHT && current_screen == objects.settings) {
         loadScreen(SCREEN_ID_WATCH);

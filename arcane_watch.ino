@@ -50,11 +50,15 @@ static const char *madrid_tz = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr uint32_t light_sleep_idle_ms = 10000;
 static constexpr uint32_t wifi_connect_timeout_ms = 15000;
 static constexpr uint32_t ntp_sync_timeout_ms = 15000;
+static constexpr uint8_t min_watch_brightness = 32;
+static constexpr uint8_t max_watch_brightness = 255;
+static constexpr uint8_t default_watch_brightness = 160;
 
 static char battery_level_text[16] = "--";
 static char watch_time_text[16] = "--:--";
 static char date_value_text[24] = "--- --";
 static int battery_percent = -1;
+static uint8_t watch_brightness = default_watch_brightness;
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS,
@@ -64,7 +68,7 @@ Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_SDIO2,
     LCD_SDIO3);
 
-Arduino_GFX *gfx = new Arduino_CO5300(
+Arduino_CO5300 *gfx = new Arduino_CO5300(
     bus,
     LCD_RESET,
     0,
@@ -94,6 +98,24 @@ void touch_interrupt_handler() {
 static void mark_user_activity() {
     last_user_activity_ms = millis();
     light_sleep_pending = false;
+}
+
+static void apply_watch_brightness(uint8_t brightness) {
+    watch_brightness = brightness;
+    gfx->setBrightness(watch_brightness);
+}
+
+extern "C" void adjust_watch_brightness(int delta) {
+    mark_user_activity();
+
+    int next_brightness = static_cast<int>(watch_brightness) + delta;
+    if (next_brightness < min_watch_brightness) {
+        next_brightness = min_watch_brightness;
+    } else if (next_brightness > max_watch_brightness) {
+        next_brightness = max_watch_brightness;
+    }
+
+    apply_watch_brightness(static_cast<uint8_t>(next_brightness));
 }
 
 static bool is_wifi_enabled() {
@@ -516,6 +538,8 @@ void setup() {
             delay(1000);
         }
     }
+
+    apply_watch_brightness(watch_brightness);
 
     gfx->fillScreen(RGB565_BLACK);
 
