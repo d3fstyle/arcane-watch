@@ -9,6 +9,18 @@ extern "C" void sync_ntp_now();
 extern "C" void adjust_watch_brightness(int delta);
 
 static constexpr int kWatchBrightnessStep = 32;
+static constexpr int kWatchBrightnessDragThreshold = 24;
+
+static void bind_watch_brightness_drag(lv_obj_t *obj) {
+    if (!obj) {
+        return;
+    }
+
+    lv_obj_add_event_cb(obj, action_adjust_watch_brightness_drag, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(obj, action_adjust_watch_brightness_drag, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(obj, action_adjust_watch_brightness_drag, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(obj, action_adjust_watch_brightness_drag, LV_EVENT_PRESS_LOST, NULL);
+}
 
 static void bind_swipe_navigation(lv_obj_t *obj) {
     if (!obj) {
@@ -29,14 +41,61 @@ extern "C" void action_change_screen(lv_event_t *e) {
     lv_dir_t dir = lv_indev_get_gesture_dir(input);
     lv_obj_t *current_screen = lv_scr_act();
 
-    if (current_screen == objects.watch && dir == LV_DIR_TOP) {
-        adjust_watch_brightness(kWatchBrightnessStep);
-    } else if (current_screen == objects.watch && dir == LV_DIR_BOTTOM) {
-        adjust_watch_brightness(-kWatchBrightnessStep);
-    } else if (dir == LV_DIR_LEFT && current_screen == objects.watch) {
+    if (dir == LV_DIR_LEFT && current_screen == objects.watch) {
         loadScreen(SCREEN_ID_SETTINGS);
     } else if (dir == LV_DIR_RIGHT && current_screen == objects.settings) {
         loadScreen(SCREEN_ID_WATCH);
+    }
+}
+
+extern "C" void action_adjust_watch_brightness_drag(lv_event_t *e) {
+    static bool drag_active = false;
+    static int last_y = 0;
+    static int accumulated_dy = 0;
+
+    if (lv_scr_act() != objects.watch) {
+        drag_active = false;
+        accumulated_dy = 0;
+        return;
+    }
+
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *input = lv_indev_get_act();
+    if (!input) {
+        return;
+    }
+
+    lv_point_t point = {};
+    lv_indev_get_point(input, &point);
+
+    if (code == LV_EVENT_PRESSED) {
+        drag_active = true;
+        last_y = point.y;
+        accumulated_dy = 0;
+        return;
+    }
+
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        drag_active = false;
+        accumulated_dy = 0;
+        return;
+    }
+
+    if (!drag_active || code != LV_EVENT_PRESSING) {
+        return;
+    }
+
+    accumulated_dy += last_y - point.y;
+    last_y = point.y;
+
+    while (accumulated_dy >= kWatchBrightnessDragThreshold) {
+        adjust_watch_brightness(kWatchBrightnessStep);
+        accumulated_dy -= kWatchBrightnessDragThreshold;
+    }
+
+    while (accumulated_dy <= -kWatchBrightnessDragThreshold) {
+        adjust_watch_brightness(-kWatchBrightnessStep);
+        accumulated_dy += kWatchBrightnessDragThreshold;
     }
 }
 
@@ -47,6 +106,13 @@ extern "C" void bind_manual_ui_events() {
     bind_swipe_navigation(objects.date_value);
     bind_swipe_navigation(objects.battery_level);
     bind_swipe_navigation(objects.watch_time);
+
+    bind_watch_brightness_drag(objects.watch);
+    bind_watch_brightness_drag(objects.watch_container);
+    bind_watch_brightness_drag(objects.background);
+    bind_watch_brightness_drag(objects.date_value);
+    bind_watch_brightness_drag(objects.battery_level);
+    bind_watch_brightness_drag(objects.watch_time);
 
     bind_swipe_navigation(objects.settings);
     bind_swipe_navigation(objects.bg_settings);
