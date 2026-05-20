@@ -5,5 +5,5 @@
 #include "ui/fonts.h"
 
 extern "C" {
-#include "ui/ui_font_optimus.c"
+#include "ui/ui_font_optimus_20.c"
 }

@@ -122,6 +122,26 @@ void create_screen_watch() {
                     lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
                     lv_image_set_src(obj, &img_connected);
                 }
+                {
+                    // steps_label
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    objects.steps_label = obj;
+                    lv_obj_set_pos(obj, 115, 373);
+                    lv_obj_set_size(obj, 140, 40);
+                    lv_label_set_long_mode(obj, LV_LABEL_LONG_CLIP);
+                    lv_obj_set_style_text_font(obj, &ui_font_optimus_40, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_text_color(obj, lv_color_hex(0xffb433), LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_text_static(obj, "00000\n");
+                }
+                {
+                    // steps_icon
+                    lv_obj_t *obj = lv_image_create(parent_obj);
+                    objects.steps_icon = obj;
+                    lv_obj_set_pos(obj, 77, 373);
+                    lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                    lv_image_set_src(obj, &img_steps_icon);
+                }
             }
         }
     }
@@ -197,7 +217,7 @@ void tick_screen_watch() {
         }
     }
     {
-        bool new_val = get_var__is_connected_();
+        bool new_val = get_var__no_connection_();
         bool cur_val = lv_obj_has_flag(objects.connected, LV_OBJ_FLAG_HIDDEN);
         if (new_val != cur_val) {
             tick_value_change_obj = objects.connected;

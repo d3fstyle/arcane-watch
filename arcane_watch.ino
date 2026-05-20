@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -11,11 +12,13 @@
 #include <Arduino_GFX_Library.h>
 #include <Arduino_DriveBus_Library.h>
 #include <esp_heap_caps.h>
+#include <SensorQMI8658.hpp>
 
 #include "pin_config.h"
 #include <SensorRtcHelper.hpp>
 #include <XPowersLib.h>
 #include "ui/ui.h"
+#include "ui/screens.h"
 #include "ui_bindings.h"
 
 static uint32_t screen_width;
@@ -57,8 +60,14 @@ static constexpr uint8_t default_watch_brightness = 160;
 static char battery_level_text[16] = "--";
 static char watch_time_text[16] = "--:--";
 static char date_value_text[24] = "--- --";
+static char steps_label_text[16] = "-----";
 static int battery_percent = -1;
 static uint8_t watch_brightness = default_watch_brightness;
+static SensorQMI8658 imu;
+static bool imu_ready = false;
+static uint32_t step_count = 0;
+static uint32_t last_step_read_ms = 0;
+static constexpr uint32_t step_count_poll_ms = 250;
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS,
@@ -247,6 +256,30 @@ static bool is_reasonable_rtc_time(const RTC_DateTime &date_time) {
            date_time.getSecond() <= 59;
 }
 
+static time_t rtc_tm_to_utc_epoch(tm value) {
+    value.tm_isdst = 0;
+    char *previous_tz = getenv("TZ");
+    char previous_tz_buffer[64] = {};
+    bool had_previous_tz = previous_tz != nullptr;
+
+    if (had_previous_tz) {
+        strncpy(previous_tz_buffer, previous_tz, sizeof(previous_tz_buffer) - 1);
+    }
+
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    time_t unix_time = mktime(&value);
+
+    if (had_previous_tz) {
+        setenv("TZ", previous_tz_buffer, 1);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+
+    return unix_time;
+}
+
 static void sync_system_time_from_rtc() {
     if (!rtc_ready) {
         return;
@@ -258,7 +291,7 @@ static void sync_system_time_from_rtc() {
     }
 
     tm tm_value = rtc_time.toUnixTime();
-    time_t unix_time = mktime(&tm_value);
+    time_t unix_time = rtc_tm_to_utc_epoch(tm_value);
     if (unix_time <= 0) {
         return;
     }
@@ -276,17 +309,17 @@ static void sync_rtc_from_system_time(bool force) {
     }
 
     time_t now = time(nullptr);
-    tm local_time = {};
-    if (!localtime_r(&now, &local_time)) {
+    tm utc_time = {};
+    if (!gmtime_r(&now, &utc_time)) {
         return;
     }
 
-    if (!force && last_rtc_synced_minute == local_time.tm_min) {
+    if (!force && last_rtc_synced_minute == utc_time.tm_min) {
         return;
     }
 
-    rtc.setDateTime(RTC_DateTime(local_time));
-    last_rtc_synced_minute = local_time.tm_min;
+    rtc.setDateTime(RTC_DateTime(utc_time));
+    last_rtc_synced_minute = utc_time.tm_min;
 }
 
 static void finish_time_sync() {
@@ -389,6 +422,66 @@ static void init_rtc_time() {
     }
 
     sync_rtc_from_system_time(true);
+}
+
+static void init_step_counter() {
+    imu_ready = imu.begin(Wire, QMI8658_H_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+    if (!imu_ready) {
+        Serial.println("QMI8658 init failed");
+        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+        return;
+    }
+
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_125Hz);
+    imu.configGyroscope(SensorQMI8658::GYR_RANGE_1024DPS, SensorQMI8658::GYR_ODR_112_1Hz);
+    imu.enableAccelerometer();
+    imu.enableGyroscope();
+
+    if (!imu.configPedometer(50, 80, 60, 400, 8, 1, 0, 1)) {
+        Serial.println("QMI8658 pedometer config failed");
+        imu_ready = false;
+        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+        return;
+    }
+
+    if (!imu.clearPedometerCounter() || !imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
+        Serial.println("QMI8658 pedometer enable failed");
+        imu_ready = false;
+        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+        return;
+    }
+
+    step_count = 0;
+    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+    Serial.println("QMI8658 pedometer ready");
+}
+
+static void update_step_counter() {
+    if (!imu_ready) {
+        return;
+    }
+
+    uint32_t now_ms = millis();
+    if (now_ms - last_step_read_ms < step_count_poll_ms) {
+        return;
+    }
+
+    last_step_read_ms = now_ms;
+    step_count = imu.getPedometerCounter();
+    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+}
+
+static void update_step_label_in_ui() {
+    if (!objects.steps_label) {
+        return;
+    }
+
+    const char *current_text = lv_label_get_text(objects.steps_label);
+    if (strcmp(current_text, steps_label_text) == 0) {
+        return;
+    }
+
+    lv_label_set_text(objects.steps_label, steps_label_text);
 }
 
 static void periodic_rtc_sync() {
@@ -506,6 +599,10 @@ extern "C" bool get_var__is_connected_() {
     return !(is_wifi_enabled() || is_bluetooth_enabled());
 }
 
+extern "C" bool get_var__no_connection_() {
+    return get_var__is_connected_();
+}
+
 extern "C" bool get_var__battery_percent____20() {
     update_watch_strings();
     return battery_percent < 20;
@@ -550,6 +647,7 @@ void setup() {
         Serial.println("PMU init failed");
     }
 
+    init_step_counter();
     init_rtc_time();
     if (!should_sync_ntp_at_boot()) {
         Serial.printf("Skipping NTP sync after wakeup cause=%d\n", boot_wakeup_cause);
@@ -611,7 +709,9 @@ void setup() {
 void loop() {
     periodic_rtc_sync();
     process_time_sync_from_wifi();
+    update_step_counter();
     ui_tick();
+    update_step_label_in_ui();
     action_update_battery_style(nullptr);
     lv_timer_handler();
     enter_light_sleep_if_idle();

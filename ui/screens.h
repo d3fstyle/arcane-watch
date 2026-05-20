@@ -28,6 +28,8 @@ typedef struct _objects_t {
     lv_obj_t *battery_66;
     lv_obj_t *battery_100;
     lv_obj_t *connected;
+    lv_obj_t *steps_label;
+    lv_obj_t *steps_icon;
     lv_obj_t *bg_settings;
     lv_obj_t *settings_ntp_button;
     lv_obj_t *ntp_button_label;
