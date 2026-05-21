@@ -69,6 +69,14 @@ static uint32_t step_count = 0;
 static uint32_t last_step_read_ms = 0;
 static constexpr uint32_t step_count_poll_ms = 250;
 
+static void reset_touch_controller() {
+    pinMode(TP_RESET, OUTPUT);
+    digitalWrite(TP_RESET, LOW);
+    delay(10);
+    digitalWrite(TP_RESET, HIGH);
+    delay(120);
+}
+
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS,
     LCD_SCLK,
@@ -427,6 +435,10 @@ static void init_rtc_time() {
 static void init_step_counter() {
     imu_ready = imu.begin(Wire, QMI8658_H_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
     if (!imu_ready) {
+        imu_ready = imu.begin(Wire, QMI8658_L_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+    }
+
+    if (!imu_ready) {
         Serial.println("QMI8658 init failed");
         strncpy(steps_label_text, "-----", sizeof(steps_label_text));
         return;
@@ -628,6 +640,7 @@ void setup() {
 
     pinMode(TP_INT, INPUT_PULLUP);
     pinMode(WAKE_BUTTON_GPIO, INPUT_PULLUP);
+    reset_touch_controller();
 
     if (!gfx->begin()) {
         Serial.println("gfx->begin() failed");
@@ -655,6 +668,7 @@ void setup() {
 
     while (!touch->begin()) {
         Serial.println("FT3168 init failed, retrying...");
+        reset_touch_controller();
         delay(1000);
     }
 
