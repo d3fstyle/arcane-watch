@@ -31,7 +31,6 @@ static bool power_ready = false;
 static SensorRtcHelper rtc;
 static bool rtc_ready = false;
 static uint32_t last_rtc_sync_ms = 0;
-static int last_rtc_synced_minute = -1;
 static uint32_t last_user_activity_ms = 0;
 static bool light_sleep_pending = false;
 static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
@@ -322,12 +321,7 @@ static void sync_rtc_from_system_time(bool force) {
         return;
     }
 
-    if (!force && last_rtc_synced_minute == utc_time.tm_min) {
-        return;
-    }
-
     rtc.setDateTime(RTC_DateTime(utc_time));
-    last_rtc_synced_minute = utc_time.tm_min;
 }
 
 static void finish_time_sync() {
@@ -507,7 +501,13 @@ static void periodic_rtc_sync() {
     }
 
     last_rtc_sync_ms = now_ms;
-    sync_rtc_from_system_time(false);
+
+    // Use the hardware RTC as the source of truth while WiFi is off.
+    // The ESP32 system clock drifts more than the external RTC and should
+    // only be pushed into the RTC right after a trusted NTP sync.
+    if (time_sync_state == TimeSyncState::idle) {
+        sync_system_time_from_rtc();
+    }
 }
 
 static void update_watch_strings() {
