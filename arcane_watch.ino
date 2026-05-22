@@ -438,12 +438,12 @@ static void init_step_counter() {
         return;
     }
 
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_125Hz);
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_62_5Hz);
     imu.configGyroscope(SensorQMI8658::GYR_RANGE_1024DPS, SensorQMI8658::GYR_ODR_112_1Hz);
     imu.enableAccelerometer();
     imu.enableGyroscope();
 
-    if (!imu.configPedometer(50, 80, 60, 400, 8, 1, 0, 1)) {
+    if (!imu.configPedometer(50, 200, 100, 200, 20, 10, 0, 4)) {
         Serial.println("QMI8658 pedometer config failed");
         imu_ready = false;
         strncpy(steps_label_text, "-----", sizeof(steps_label_text));
