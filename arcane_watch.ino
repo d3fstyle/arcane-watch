@@ -20,6 +20,7 @@
 #include "ui/ui.h"
 #include "ui/screens.h"
 #include "ui_bindings.h"
+#include "marauder/src/marauder_app.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -147,6 +148,7 @@ static bool is_bluetooth_enabled() {
 
 extern "C" void enter_deep_sleep();
 extern "C" void sync_ntp_now();
+extern "C" bool marauder_time_sync_busy();
 
 static bool should_sync_ntp_at_boot() {
     return boot_wakeup_cause == ESP_SLEEP_WAKEUP_UNDEFINED;
@@ -643,6 +645,10 @@ extern "C" void sync_ntp_now() {
     request_time_sync_from_wifi();
 }
 
+extern "C" bool marauder_time_sync_busy() {
+    return time_sync_state != TimeSyncState::idle;
+}
+
 extern "C" const char *get_var__battery_level_() {
     update_watch_strings();
     return battery_level_text;
@@ -772,6 +778,7 @@ void setup() {
 
     ui_init();
     bind_manual_ui_events();
+    marauder_app_init();
     Serial.println("UI ready");
 
     if (should_sync_ntp_at_boot()) {
@@ -786,6 +793,7 @@ void loop() {
   process_time_sync_from_wifi();
   update_step_count();
   ui_tick();
+  marauder_app_tick();
   update_step_label_in_ui();
   action_update_battery_style(nullptr);
   lv_timer_handler();

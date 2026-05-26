@@ -11,6 +11,7 @@ extern void action_change_screen(lv_event_t * e);
 extern void action_go_to_deep_sleep(lv_event_t * e);
 extern void action_sync_ntp(lv_event_t * e);
 extern void action_update_battery_style(lv_event_t * e);
+extern void action_load_marauder(lv_event_t * e);
 
 #ifdef __cplusplus
 }

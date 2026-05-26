@@ -1,0 +1,18 @@
+#pragma once
+
+#include <lvgl.h>
+
+struct MarauderUiRefs {
+    lv_obj_t *screen;
+    lv_obj_t *title_label;
+    lv_obj_t *status_label;
+    lv_obj_t *results_list;
+    lv_obj_t *wifi_scan_button;
+    lv_obj_t *wifi_scan_label;
+    lv_obj_t *bluetooth_button;
+    lv_obj_t *bluetooth_label;
+    lv_obj_t *back_button;
+    lv_obj_t *back_label;
+};
+
+void marauder_ui_create(MarauderUiRefs *ui);
