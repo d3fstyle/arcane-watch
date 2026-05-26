@@ -12,8 +12,8 @@
 #include <Arduino_GFX_Library.h>
 #include <Arduino_DriveBus_Library.h>
 #include <esp_heap_caps.h>
+#include <SensorLib.h>
 #include <SensorQMI8658.hpp>
-
 #include "pin_config.h"
 #include <SensorRtcHelper.hpp>
 #include <XPowersLib.h>
@@ -67,6 +67,9 @@ static bool imu_ready = false;
 static uint32_t step_count = 0;
 static uint32_t last_step_read_ms = 0;
 static constexpr uint32_t step_count_poll_ms = 250;
+static int last_step_reset_year = -1;
+static int last_step_reset_month = -1;
+static int last_step_reset_day = -1;
 
 static void reset_touch_controller() {
     pinMode(TP_RESET, OUTPUT);
@@ -438,56 +441,111 @@ static void init_step_counter() {
         return;
     }
 
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_62_5Hz);
-    imu.configGyroscope(SensorQMI8658::GYR_RANGE_1024DPS, SensorQMI8658::GYR_ODR_112_1Hz);
-    imu.enableAccelerometer();
-    imu.enableGyroscope();
+  // Configurar acelerómetro para pedómetro (más sensible)
+  imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_62_5Hz);
+  imu.enableAccelerometer();
 
-    if (!imu.configPedometer(50, 200, 100, 200, 20, 10, 0, 4)) {
-        Serial.println("QMI8658 pedometer config failed");
-        imu_ready = false;
-        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-        return;
-    }
+  // Parámetros del pedómetro ajustados para mayor sensibilidad
+  // sample_cnt=50, peak2peak=80mg, peak=40mg, time_up=300, time_low=15,
+  // entry=3, precision=0, sig_count=1
+  uint16_t ped_sample_cnt = 50;
+  uint16_t ped_fix_peak2peak = 80;
+  uint16_t ped_fix_peak = 40;
+  uint16_t ped_time_up = 300;
+  uint8_t ped_time_low = 15;
+  uint8_t ped_time_cnt_entry = 3;
+  uint8_t ped_fix_precision = 0;
+  uint8_t ped_sig_count = 1;
 
-    if (!imu.clearPedometerCounter() || !imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
-        Serial.println("QMI8658 pedometer enable failed");
-        imu_ready = false;
-        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-        return;
-    }
+  if (!imu.configPedometer(ped_sample_cnt, ped_fix_peak2peak, ped_fix_peak,
+                           ped_time_up, ped_time_low, ped_time_cnt_entry,
+                           ped_fix_precision, ped_sig_count)) {
+    Serial.println("QMI8658 pedometer config failed");
+    imu_ready = false;
+    strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+    return;
+  }
 
-    step_count = 0;
-    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
-    Serial.println("QMI8658 pedometer ready");
+  // Reset the hardware pedometer counter
+  imu.clearPedometerCounter();
+
+  // Habilitar pedómetro con interrupción
+  if (!imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
+    Serial.println("QMI8658 pedometer enable failed");
+    imu_ready = false;
+    strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+    return;
+  }
+
+  step_count = 0;
+  snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
 }
 
-static void update_step_counter() {
-    if (!imu_ready) {
+static void reset_step_counter_if_new_day() {
+    if (!imu_ready || !rtc_ready) {
         return;
     }
 
-    uint32_t now_ms = millis();
-    if (now_ms - last_step_read_ms < step_count_poll_ms) {
+    RTC_DateTime rtc_time = rtc.getDateTime();
+    if (!is_reasonable_rtc_time(rtc_time)) {
         return;
     }
 
-    last_step_read_ms = now_ms;
-    step_count = imu.getPedometerCounter();
+    const int year = rtc_time.getYear();
+    const int month = rtc_time.getMonth();
+    const int day = rtc_time.getDay();
+
+    if (last_step_reset_year < 0 || last_step_reset_month < 0 || last_step_reset_day < 0) {
+        last_step_reset_year = year;
+        last_step_reset_month = month;
+        last_step_reset_day = day;
+        return;
+    }
+
+    if (year == last_step_reset_year && month == last_step_reset_month && day == last_step_reset_day) {
+        return;
+    }
+
+    imu.clearPedometerCounter();
+
+    last_step_reset_year = year;
+    last_step_reset_month = month;
+    last_step_reset_day = day;
+    step_count = 0;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+    Serial.printf("Step counter reset for %04d-%02d-%02d\n", year, month, day);
+}
+
+static void update_step_count() {
+  if (!imu_ready) {
+    return;
+  }
+
+  uint32_t now_ms = millis();
+  if (now_ms - last_step_read_ms < step_count_poll_ms) {
+    return;
+  }
+
+  last_step_read_ms = now_ms;
+  uint32_t new_step_count = imu.getPedometerCounter();
+  
+  if (new_step_count != step_count) {
+    step_count = new_step_count;
+    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+  }
 }
 
 static void update_step_label_in_ui() {
-    if (!objects.steps_label) {
-        return;
-    }
+  if (!objects.steps_label) {
+    return;
+  }
 
-    const char *current_text = lv_label_get_text(objects.steps_label);
-    if (strcmp(current_text, steps_label_text) == 0) {
-        return;
-    }
+  const char *current_text = lv_label_get_text(objects.steps_label);
+  if (strcmp(current_text, steps_label_text) == 0) {
+    return;
+  }
 
-    lv_label_set_text(objects.steps_label, steps_label_text);
+  lv_label_set_text(objects.steps_label, steps_label_text);
 }
 
 static void periodic_rtc_sync() {
@@ -501,6 +559,7 @@ static void periodic_rtc_sync() {
     }
 
     last_rtc_sync_ms = now_ms;
+    reset_step_counter_if_new_day();
 
     // Use the hardware RTC as the source of truth while WiFi is off.
     // The ESP32 system clock drifts more than the external RTC and should
@@ -720,14 +779,16 @@ void setup() {
     }
 }
 
+
+
 void loop() {
-    periodic_rtc_sync();
-    process_time_sync_from_wifi();
-    update_step_counter();
-    ui_tick();
-    update_step_label_in_ui();
-    action_update_battery_style(nullptr);
-    lv_timer_handler();
-    enter_light_sleep_if_idle();
-    delay(5);
+  periodic_rtc_sync();
+  process_time_sync_from_wifi();
+  update_step_count();
+  ui_tick();
+  update_step_label_in_ui();
+  action_update_battery_style(nullptr);
+  lv_timer_handler();
+  enter_light_sleep_if_idle();
+  delay(5);
 }
