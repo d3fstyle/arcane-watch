@@ -2,6 +2,16 @@
 
 #include <lvgl.h>
 
+// ---------------------------------------------------------------------------
+// Marauder UI color palette
+// ---------------------------------------------------------------------------
+#define MARAUDER_COLOR_BG             0x06080d  // Screen background (deep near-black)
+#define MARAUDER_COLOR_SURFACE        0x0f141c  // List / panel background
+#define MARAUDER_COLOR_BTN            0x1b2430  // Button background
+#define MARAUDER_COLOR_BORDER         0x27303d  // List border
+#define MARAUDER_COLOR_TEXT_SECONDARY 0xc7d1db  // Hint / body text
+#define MARAUDER_COLOR_ACCENT         0xf6a210  // Primary accent (amber)
+
 struct MarauderUiRefs {
     lv_obj_t *screen;
     lv_obj_t *title_label;
