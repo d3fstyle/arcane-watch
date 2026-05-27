@@ -95,6 +95,10 @@ struct MarauderAppState {
     WiFiMode wifi_mode = WiFiMode::ap_scan;
     WiFiScanState wifi_scan_state = WiFiScanState::idle;
     uint32_t wifi_last_chan_hop_ms = 0;
+    uint32_t wifi_last_render_ms = 0;
+    // Minimum ms between full list rebuilds — keeps scroll position stable.
+    // 1500 ms is fast enough to feel live, slow enough not to kill scrolling.
+    static constexpr uint32_t kWifiRenderIntervalMs = 1500;
     BleScanState ble_scan_state = BleScanState::idle;
     BleScanEntry ble_entries[kMaxVisibleBleDevices];
     size_t ble_entry_count = 0;
@@ -1046,6 +1050,19 @@ void finish_wifi_scan() {
         wifi_scan_obj.main(millis());
     }
 
+    uint32_t now = millis();
+    if (now - app.wifi_last_render_ms < app.kWifiRenderIntervalMs) {
+        return;  // Too soon — don't rebuild the list yet.
+    }
+
+    // Skip rebuild if the user is actively touching the results list
+    // (LVGL sets the PRESSED state on the object under the pointer).
+    if (app.ui.results_list &&
+        lv_obj_has_state(app.ui.results_list, LV_STATE_PRESSED)) {
+        return;
+    }
+
+    app.wifi_last_render_ms = now;
     render_wifi_results();
 }
 
