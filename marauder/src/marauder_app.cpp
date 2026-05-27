@@ -246,6 +246,36 @@ void set_status(const char *text) {
     }
 }
 
+// Returns true if the results list (or any descendant) is currently being
+// touched / scrolled by the active input device.  Used to guard lv_obj_clean
+// calls that would delete the object under the indev pointer.
+static bool results_list_is_active() {
+    if (!app.ui.results_list) {
+        return false;
+    }
+    if (lv_obj_has_state(app.ui.results_list, LV_STATE_PRESSED)) {
+        return true;
+    }
+    if (lv_obj_has_state(app.ui.results_list, LV_STATE_SCROLLED)) {
+        return true;
+    }
+    // lv_indev_get_active_obj() returns the object currently tracked by the
+    // pointer indev (available in LVGL 9.x; replaces lv_indev_get_obj_act).
+    // Walk the parent chain manually because lv_obj_has_ancestor is not in
+    // this build of LVGL.
+    lv_obj_t *active_obj = lv_indev_get_active_obj();
+    if (active_obj) {
+        lv_obj_t *obj = active_obj;
+        while (obj) {
+            if (obj == app.ui.results_list) {
+                return true;
+            }
+            obj = lv_obj_get_parent(obj);
+        }
+    }
+    return false;
+}
+
 void clear_results() {
     if (!app.ui.results_list) {
         return;
@@ -774,6 +804,12 @@ void finish_ble_attack() {
 // WiFi results: live render each tick (mirrors finish_ble_scan pattern)
 // ---------------------------------------------------------------------------
 void render_wifi_results() {
+    // Never destroy list children while the indev is tracking an object
+    // inside the list — that would leave LVGL's indev state pointing at a
+    // deleted object, causing all subsequent gestures to be ignored.
+    if (results_list_is_active()) {
+        return;
+    }
     clear_results();
     char line[128] = {};
 
@@ -1068,10 +1104,10 @@ void finish_wifi_scan() {
         return;  // Too soon — don't rebuild the list yet.
     }
 
-    // Skip rebuild if the user is actively touching the results list
-    // (LVGL sets the PRESSED state on the object under the pointer).
-    if (app.ui.results_list &&
-        lv_obj_has_state(app.ui.results_list, LV_STATE_PRESSED)) {
+    // Skip rebuild while the user is scrolling/pressing the list or any
+    // descendant.  render_wifi_results() has the same guard, but checking
+    // here avoids the overhead of entering the function at all.
+    if (results_list_is_active()) {
         return;
     }
 

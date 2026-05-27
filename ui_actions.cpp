@@ -8,6 +8,8 @@ extern "C" void action_change_screen(lv_event_t *e);
 extern "C" void enter_deep_sleep();
 extern "C" void sync_ntp_now();
 extern "C" void adjust_watch_brightness(int delta);
+extern "C" bool is_watch_brightness_at_max();
+extern "C" bool is_watch_brightness_at_min();
 
 static constexpr int kWatchBrightnessStep = 32;
 static constexpr int kWatchBrightnessDragThreshold = 24;
@@ -54,15 +56,19 @@ extern "C" void action_adjust_watch_brightness_drag(lv_event_t *e) {
     static int last_y = 0;
     static int accumulated_dy = 0;
 
+    lv_event_code_t code = lv_event_get_code(e);
+
+    // Always cancel drag state when leaving the watch screen
     if (lv_scr_act() != objects.watch) {
         drag_active = false;
         accumulated_dy = 0;
         return;
     }
 
-    lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *input = lv_indev_get_act();
     if (!input) {
+        drag_active = false;
+        accumulated_dy = 0;
         return;
     }
 
@@ -86,17 +92,34 @@ extern "C" void action_adjust_watch_brightness_drag(lv_event_t *e) {
         return;
     }
 
-    accumulated_dy += last_y - point.y;
+    int dy = last_y - point.y;
     last_y = point.y;
+
+    // Clamp accumulation at brightness boundaries to avoid over-drag dead-zone
+    if ((dy > 0 && is_watch_brightness_at_max()) ||
+        (dy < 0 && is_watch_brightness_at_min())) {
+        accumulated_dy = 0;
+        return;
+    }
+
+    accumulated_dy += dy;
 
     while (accumulated_dy >= kWatchBrightnessDragThreshold) {
         adjust_watch_brightness(kWatchBrightnessStep);
         accumulated_dy -= kWatchBrightnessDragThreshold;
+        if (is_watch_brightness_at_max()) {
+            accumulated_dy = 0;
+            break;
+        }
     }
 
     while (accumulated_dy <= -kWatchBrightnessDragThreshold) {
         adjust_watch_brightness(-kWatchBrightnessStep);
         accumulated_dy += kWatchBrightnessDragThreshold;
+        if (is_watch_brightness_at_min()) {
+            accumulated_dy = 0;
+            break;
+        }
     }
 }
 
@@ -115,6 +138,7 @@ extern "C" void bind_manual_ui_events() {
     bind_watch_brightness_drag(objects.battery_level);
     bind_watch_brightness_drag(objects.watch_time);
 
+    // Settings screen — swipe navigation only, no brightness drag
     bind_swipe_navigation(objects.settings);
     bind_swipe_navigation(objects.bg_settings);
     bind_swipe_navigation(objects.settings_ntp_button);

@@ -17,6 +17,7 @@
 #define TP_INT 38
 #define TP_RESET 9
 #define WAKE_BUTTON_GPIO 0
+#define RESET_BUTTON_GPIO 10  // Physical button — single click triggers esp_restart()
 #define IMU_INT_GPIO 21
 
 const int SDMMC_CLK = 2;

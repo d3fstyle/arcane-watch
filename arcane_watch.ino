@@ -138,6 +138,14 @@ extern "C" void adjust_watch_brightness(int delta) {
     apply_watch_brightness(static_cast<uint8_t>(next_brightness));
 }
 
+extern "C" bool is_watch_brightness_at_max() {
+    return watch_brightness >= max_watch_brightness;
+}
+
+extern "C" bool is_watch_brightness_at_min() {
+    return watch_brightness <= min_watch_brightness;
+}
+
 static bool is_wifi_enabled() {
     return WiFi.getMode() != WIFI_OFF;
 }
@@ -181,7 +189,10 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
         last_touch_ms = millis();
         touching = true;
         mark_user_activity();
-    } else if (touching && millis() - last_touch_ms > 80) {
+    } else if (touching && millis() - last_touch_ms > 30) {
+        // The FT3168 fires an interrupt on every state change (move and lift).
+        // If no interrupt has arrived for 30ms, the finger has been gone for at
+        // least one interrupt cycle — release cleanly without ghost-press freezes.
         touching = false;
     }
 
@@ -708,6 +719,47 @@ extern "C" bool get_var__battery_percent____90() {
     return battery_percent < 90;
 }
 
+// ---------------------------------------------------------------------------
+// GPIO 10 physical button — single click restarts the device.
+// ---------------------------------------------------------------------------
+static volatile bool reset_button_pressed = false;
+
+static void IRAM_ATTR reset_button_isr() {
+    reset_button_pressed = true;
+}
+
+static void init_reset_button() {
+    pinMode(RESET_BUTTON_GPIO, INPUT_PULLUP);
+    attachInterrupt(
+        digitalPinToInterrupt(RESET_BUTTON_GPIO),
+        reset_button_isr,
+        FALLING);  // button pulls line low on press
+}
+
+// Call from loop(). Debounces the press: waits for the line to go high again
+// (finger lift) before restarting so a held button doesn't loop-restart.
+static void check_reset_button() {
+    if (!reset_button_pressed) {
+        return;
+    }
+    reset_button_pressed = false;
+
+    // Debounce: confirm the pin is actually low.
+    if (digitalRead(RESET_BUTTON_GPIO) != LOW) {
+        return;
+    }
+
+    // Wait for release (up to 2 s) before restarting so the boot sequence
+    // does not see the button still held.
+    uint32_t deadline = millis() + 2000;
+    while (digitalRead(RESET_BUTTON_GPIO) == LOW && millis() < deadline) {
+        delay(10);
+    }
+
+    Serial.println("Reset button pressed — restarting.");
+    esp_restart();
+}
+
 void setup() {
     Serial.begin(115200);
     delay(200);
@@ -718,6 +770,7 @@ void setup() {
 
     pinMode(TP_INT, INPUT_PULLUP);
     pinMode(WAKE_BUTTON_GPIO, INPUT_PULLUP);
+    init_reset_button();
     reset_touch_controller();
 
     if (!gfx->begin()) {
@@ -802,6 +855,7 @@ void setup() {
 
 
 void loop() {
+  check_reset_button();
   periodic_rtc_sync();
   process_time_sync_from_wifi();
   update_step_count();
