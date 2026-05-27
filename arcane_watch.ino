@@ -443,44 +443,47 @@ static void init_step_counter() {
         return;
     }
 
-  // Configurar acelerómetro para pedómetro (más sensible)
-  imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_62_5Hz);
-  imu.enableAccelerometer();
+    Serial.println("QMI8658 init OK");
 
-  // Parámetros del pedómetro ajustados para mayor sensibilidad
-  // sample_cnt=50, peak2peak=80mg, peak=40mg, time_up=300, time_low=15,
-  // entry=3, precision=0, sig_count=1
-  uint16_t ped_sample_cnt = 50;
-  uint16_t ped_fix_peak2peak = 80;
-  uint16_t ped_fix_peak = 40;
-  uint16_t ped_time_up = 300;
-  uint8_t ped_time_low = 15;
-  uint8_t ped_time_cnt_entry = 3;
-  uint8_t ped_fix_precision = 0;
-  uint8_t ped_sig_count = 1;
+    // Configure pedometer BEFORE enabling the accelerometer so the
+    // pedometer engine is armed when the accel starts streaming data.
+    // sample_cnt=50 @ 128 Hz => ~0.4 s window, thresholds in ~4 mg/LSB units
+    uint16_t ped_sample_cnt     = 50;
+    uint16_t ped_fix_peak2peak  = 100;  // ~400 mg peak-to-peak
+    uint16_t ped_fix_peak       = 60;   // ~240 mg peak
+    uint16_t ped_time_up        = 300;
+    uint8_t  ped_time_low       = 15;
+    uint8_t  ped_time_cnt_entry = 3;
+    uint8_t  ped_fix_precision  = 0;
+    uint8_t  ped_sig_count      = 1;
 
-  if (!imu.configPedometer(ped_sample_cnt, ped_fix_peak2peak, ped_fix_peak,
-                           ped_time_up, ped_time_low, ped_time_cnt_entry,
-                           ped_fix_precision, ped_sig_count)) {
-    Serial.println("QMI8658 pedometer config failed");
-    imu_ready = false;
-    strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-    return;
-  }
+    if (!imu.configPedometer(ped_sample_cnt, ped_fix_peak2peak, ped_fix_peak,
+                             ped_time_up, ped_time_low, ped_time_cnt_entry,
+                             ped_fix_precision, ped_sig_count)) {
+        Serial.println("QMI8658 pedometer config failed");
+        imu_ready = false;
+        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+        return;
+    }
 
-  // Reset the hardware pedometer counter
-  imu.clearPedometerCounter();
+    // Enable pedometer (no interrupt pin needed — we poll).
+    // Do NOT call clearPedometerCounter() here; it races with the enable
+    // command and can leave the counter permanently at 0.
+    if (!imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
+        Serial.println("QMI8658 pedometer enable failed");
+        imu_ready = false;
+        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
+        return;
+    }
 
-  // Habilitar pedómetro con interrupción
-  if (!imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
-    Serial.println("QMI8658 pedometer enable failed");
-    imu_ready = false;
-    strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-    return;
-  }
+    // 128 Hz is required for the QMI8658 pedometer engine to accumulate steps.
+    // Use low-power 128 Hz mode (gyro is disabled, so LOWPOWER is available).
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_LOWPOWER_128Hz);
+    imu.enableAccelerometer();
 
-  step_count = 0;
-  snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+    step_count = 0;
+    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+    Serial.println("QMI8658 pedometer ready");
 }
 
 static void reset_step_counter_if_new_day() {
@@ -530,7 +533,8 @@ static void update_step_count() {
 
   last_step_read_ms = now_ms;
   uint32_t new_step_count = imu.getPedometerCounter();
-  
+  Serial.printf("[IMU] pedometer raw=%lu\n", static_cast<unsigned long>(new_step_count));
+
   if (new_step_count != step_count) {
     step_count = new_step_count;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
@@ -605,6 +609,10 @@ static void resume_display_after_sleep() {
         lv_obj_invalidate(lv_scr_act());
         lv_refr_now(display);
     }
+
+    // Re-initialise the IMU: light sleep can reset the I2C peripheral and
+    // leave the pedometer engine in an unknown state.
+    init_step_counter();
 }
 
 static void enter_light_sleep_if_idle() {

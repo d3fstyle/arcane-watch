@@ -17,6 +17,7 @@
 #define TP_INT 38
 #define TP_RESET 9
 #define WAKE_BUTTON_GPIO 0
+#define IMU_INT_GPIO 21
 
 const int SDMMC_CLK = 2;
 const int SDMMC_CMD = 1;
