@@ -94,6 +94,7 @@ struct MarauderAppState {
     BleScanMode ble_mode = BleScanMode::all;
     WiFiMode wifi_mode = WiFiMode::ap_scan;
     WiFiScanState wifi_scan_state = WiFiScanState::idle;
+    uint32_t wifi_last_chan_hop_ms = 0;
     BleScanState ble_scan_state = BleScanState::idle;
     BleScanEntry ble_entries[kMaxVisibleBleDevices];
     size_t ble_entry_count = 0;
@@ -133,7 +134,7 @@ uint8_t wifi_mode_to_constant(WiFiMode mode) {
         case WiFiMode::station:       return WIFI_SCAN_AP_STA;
         case WiFiMode::probe_sniff:   return WIFI_SCAN_PROBE;
         case WiFiMode::deauth_sniff:  return WIFI_SCAN_DEAUTH;
-        case WiFiMode::chan_analyzer:  return WIFI_SCAN_CHAN_ANALYZER;
+        case WiFiMode::chan_analyzer:  return WIFI_SCAN_CHAN_ACT;
         case WiFiMode::beacon_spam:   return WIFI_ATTACK_BEACON_SPAM;
         case WiFiMode::deauth_attack: return WIFI_ATTACK_DEAUTH;
         case WiFiMode::auth_flood:    return WIFI_ATTACK_AUTH;
@@ -857,13 +858,34 @@ void render_wifi_results() {
             break;
         }
         case WiFiMode::chan_analyzer: {
-            add_result_header("Channel Activity");
+            add_result_header("Channel Activity (ch / frames)");
+            // Find max value for normalising the bar
+            uint8_t max_val = 1;
             for (int ch = 1; ch <= 13; ++ch) {
-                snprintf(line, sizeof(line), "ch%02d  %3u",
-                         ch, (unsigned)wifi_scan_obj.channel_activity[ch - 1]);
+                if (wifi_scan_obj.channel_activity[ch - 1] > max_val)
+                    max_val = wifi_scan_obj.channel_activity[ch - 1];
+            }
+            // Build sorted indices (simple insertion sort, 13 elements)
+            int order[13]; for (int i = 0; i < 13; ++i) order[i] = i;
+            for (int i = 1; i < 13; ++i) {
+                int key = order[i];
+                int j = i - 1;
+                while (j >= 0 && wifi_scan_obj.channel_activity[order[j]] < wifi_scan_obj.channel_activity[key]) {
+                    order[j + 1] = order[j]; --j;
+                }
+                order[j + 1] = key;
+            }
+            for (int r = 0; r < 13; ++r) {
+                int ch = order[r] + 1;
+                uint8_t cnt = wifi_scan_obj.channel_activity[ch - 1];
+                // 8-char bar using block characters
+                int bar_len = max_val > 0 ? (int)((cnt * 8) / max_val) : 0;
+                char bar[9]; memset(bar, '#', bar_len); bar[bar_len] = '\0';
+                snprintf(line, sizeof(line), "ch%02d  %3u  %s", ch, (unsigned)cnt, bar);
                 add_result_row(line);
             }
-            set_status("Channel Analyzer active");
+            snprintf(line, sizeof(line), "Chan Scan  cur:%d", wifi_scan_obj.set_channel);
+            set_status(line);
             break;
         }
         case WiFiMode::beacon_spam: {
@@ -940,6 +962,7 @@ void start_wifi_mode(WiFiMode mode) {
     if (access_points)    access_points->clear();
     if (stations)         stations->clear();
     if (probe_req_ssids)  probe_req_ssids->clear();
+    memset(wifi_scan_obj.channel_activity, 0, sizeof(wifi_scan_obj.channel_activity));
     wifi_scan_obj.mgmt_frames   = 0;
     wifi_scan_obj.data_frames   = 0;
     wifi_scan_obj.deauth_frames = 0;
@@ -955,6 +978,7 @@ void start_wifi_mode(WiFiMode mode) {
         add_result_row("WARNING: active attack running");
     }
     app.wifi_scan_state = WiFiScanState::running;
+    app.wifi_last_chan_hop_ms = millis();
     wifi_scan_obj.StartScan(wifi_mode_to_constant(mode));
     set_status(wifi_mode_title(mode));
 }
@@ -1006,7 +1030,22 @@ void finish_wifi_scan() {
     if (app.wifi_scan_state != WiFiScanState::running) {
         return;
     }
-    wifi_scan_obj.main(millis());
+
+    // For WIFI_SCAN_CHAN_ACT, main() has no channel-hop branch, so we drive it.
+    // Hop every 500 ms to give each channel time to accumulate frames.
+    if (app.wifi_mode == WiFiMode::chan_analyzer) {
+        uint32_t now = millis();
+        if (now - app.wifi_last_chan_hop_ms >= 500) {
+            app.wifi_last_chan_hop_ms = now;
+            // Advance to next 2.4 GHz channel (1-13) wrapping around.
+            int next_ch = (wifi_scan_obj.set_channel % 13) + 1;
+            wifi_scan_obj.set_channel = next_ch;
+            wifi_scan_obj.changeChannel(next_ch);
+        }
+    } else {
+        wifi_scan_obj.main(millis());
+    }
+
     render_wifi_results();
 }
 
