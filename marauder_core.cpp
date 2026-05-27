@@ -1,2 +1,5 @@
 #include "marauder/ui/marauder_ui.cpp"
+#include "marauder/src/marauder_buffer.cpp"
+#include "marauder/src/marauder_wifi_globals.cpp"
+#include "marauder/src/marauder_wifi_scan.cpp"
 #include "marauder/src/marauder_app.cpp"

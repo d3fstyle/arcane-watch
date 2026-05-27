@@ -445,8 +445,11 @@ static void init_step_counter() {
 
     Serial.println("QMI8658 init OK");
 
-    // Configure pedometer BEFORE enabling the accelerometer so the
-    // pedometer engine is armed when the accel starts streaming data.
+    // Order matters for the QMI8658 pedometer engine:
+    //   1. configPedometer  — writes parameters (temporarily disables accel internally)
+    //   2. enableAccelerometer — accel must be running BEFORE enablePedometer is called
+    //      (enablePedometer returns false if _accel_enabled is false)
+    //   3. enablePedometer  — latches the engine onto the live accel stream
     // sample_cnt=50 @ 128 Hz => ~0.4 s window, thresholds in ~4 mg/LSB units
     uint16_t ped_sample_cnt     = 50;
     uint16_t ped_fix_peak2peak  = 100;  // ~400 mg peak-to-peak
@@ -466,6 +469,13 @@ static void init_step_counter() {
         return;
     }
 
+    // 128 Hz is required for the QMI8658 pedometer engine to accumulate steps.
+    // Use low-power 128 Hz mode (gyro is disabled, so LOWPOWER is available).
+    // Accel must be enabled BEFORE enablePedometer() is called.
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_LOWPOWER_128Hz);
+    imu.enableAccelerometer();
+    delay(10);  // allow accel to start streaming before arming the pedometer engine
+
     // Enable pedometer (no interrupt pin needed — we poll).
     // Do NOT call clearPedometerCounter() here; it races with the enable
     // command and can leave the counter permanently at 0.
@@ -475,11 +485,6 @@ static void init_step_counter() {
         strncpy(steps_label_text, "-----", sizeof(steps_label_text));
         return;
     }
-
-    // 128 Hz is required for the QMI8658 pedometer engine to accumulate steps.
-    // Use low-power 128 Hz mode (gyro is disabled, so LOWPOWER is available).
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_LOWPOWER_128Hz);
-    imu.enableAccelerometer();
 
     step_count = 0;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
