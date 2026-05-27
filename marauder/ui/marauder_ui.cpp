@@ -172,6 +172,14 @@ void marauder_ui_create(MarauderUiRefs *ui) {
     lv_obj_add_flag(ui->wifi_auth_flood_button,    LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui->wifi_csa_button,           LV_OBJ_FLAG_HIDDEN);
 
+    // Stop button: shown during wifi results to pause live updates so the user
+    // can scroll without the list being rebuilt underneath them.
+    ui->wifi_stop_button = create_action_button(screen, 160, kBackButtonY, "Stop Scan", &ui->wifi_stop_label);
+    lv_obj_set_size(ui->wifi_stop_button, 226, 48);
+    lv_obj_set_style_border_color(ui->wifi_stop_button, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(ui->wifi_stop_label, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_flag(ui->wifi_stop_button, LV_OBJ_FLAG_HIDDEN);
+
     ui->results_list = lv_list_create(screen);
     lv_obj_set_pos(ui->results_list, 24, kResultsListY);
     lv_obj_set_size(ui->results_list, 362, kResultsListH);

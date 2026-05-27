@@ -491,7 +491,8 @@ void show_wifi_results() {
     set_hidden(app.ui.results_list, false);
     lv_obj_set_pos(app.ui.results_list, 24, 145);
     lv_obj_set_size(app.ui.results_list, 362, 245);
-    lv_label_set_text(app.ui.back_label, "Stop");
+    lv_label_set_text(app.ui.back_label, "Back");
+    set_hidden(app.ui.wifi_stop_button, false);
 }
 
 void reset_ble_entries() {
@@ -935,12 +936,24 @@ void render_wifi_results() {
     }
 }
 
+// Stops live updates but stays on the results view so the user can scroll.
+void stop_wifi_scan_freeze() {
+    if (app.wifi_scan_state != WiFiScanState::running) {
+        return;
+    }
+    wifi_scan_obj.StopScan(wifi_mode_to_constant(app.wifi_mode));
+    app.wifi_scan_state = WiFiScanState::idle;
+    set_hidden(app.ui.wifi_stop_button, true);
+    set_status("Scan stopped — scroll freely. Press Back to return.");
+}
+
 void stop_wifi_scan() {
     if (app.wifi_scan_state != WiFiScanState::running) {
         return;
     }
     wifi_scan_obj.StopScan(wifi_mode_to_constant(app.wifi_mode));
     app.wifi_scan_state = WiFiScanState::idle;
+    set_hidden(app.ui.wifi_stop_button, true);
     if (app.active) {
         show_wifi_menu();
     }
@@ -1096,8 +1109,24 @@ void finish_ble_scan() {
     set_status(line);
 }
 
+void wifi_stop_button_event(lv_event_t *event) {
+    LV_UNUSED(event);
+    stop_wifi_scan_freeze();
+}
+
 void back_button_event(lv_event_t *event) {
     LV_UNUSED(event);
+
+    if (app.view == AppView::wifi_results) {
+        // Stop scan if still running, then go back to the wifi menu.
+        if (app.wifi_scan_state == WiFiScanState::running) {
+            wifi_scan_obj.StopScan(wifi_mode_to_constant(app.wifi_mode));
+            app.wifi_scan_state = WiFiScanState::idle;
+        }
+        set_hidden(app.ui.wifi_stop_button, true);
+        show_wifi_menu();
+        return;
+    }
 
     if (app.wifi_scan_state == WiFiScanState::running) {
         stop_wifi_scan();
@@ -1118,7 +1147,7 @@ void back_button_event(lv_event_t *event) {
         return;
     }
 
-    if (app.view == AppView::wifi_menu || app.view == AppView::wifi_results) {
+    if (app.view == AppView::wifi_menu) {
         show_main_menu();
         return;
     }
@@ -1303,6 +1332,7 @@ void ensure_initialized() {
     lv_obj_add_event_cb(app.ui.wifi_deauth_sniff_button,  wifi_deauth_sniff_button_event,  LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_chan_analyzer_button,  wifi_chan_analyzer_button_event,  LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_scans_attacks_button, wifi_scans_attacks_button_event, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(app.ui.wifi_stop_button,          wifi_stop_button_event,          LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_beacon_spam_button,   wifi_beacon_spam_button_event,   LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_deauth_attack_button, wifi_deauth_attack_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_auth_flood_button,    wifi_auth_flood_button_event,    LV_EVENT_CLICKED, nullptr);
