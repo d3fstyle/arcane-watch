@@ -1200,6 +1200,9 @@ void back_button_event(lv_event_t *event) {
 
     app.active = false;
     if (app.prev_screen) {
+        // Reset indev tracked-object state so gestures/taps are not routed to
+        // stale widgets on the now-inactive marauder screen after returning.
+        lv_indev_reset(NULL, NULL);
         lv_scr_load_anim(app.prev_screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
     } else {
         loadScreen(SCREEN_ID_SETTINGS);
@@ -1424,6 +1427,7 @@ extern "C" void marauder_app_open() {
     app.active = true;
     app.prev_screen = lv_scr_act();
     show_main_menu();
+    lv_indev_reset(NULL, NULL);
     lv_scr_load_anim(app.ui.screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
 }
 
