@@ -37,6 +37,8 @@ typedef struct _objects_t {
     lv_obj_t *sleep_button_label;
     lv_obj_t *marauder_button;
     lv_obj_t *marauder_button_label;
+    lv_obj_t *games_button;
+    lv_obj_t *games_button_label;
 } objects_t;
 
 extern objects_t objects;
