@@ -22,6 +22,7 @@
 #include "ui_bindings.h"
 #include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
+#include "step_counter_sw.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -67,8 +68,9 @@ static uint8_t watch_brightness = default_watch_brightness;
 static SensorQMI8658 imu;
 static bool imu_ready = false;
 static uint32_t step_count = 0;
+static uint32_t step_offset = 0;  // accumulated count from previous re-inits
 static uint32_t last_step_read_ms = 0;
-static constexpr uint32_t step_count_poll_ms = 250;
+static constexpr uint32_t step_count_poll_ms = 8;
 static int last_step_reset_year = -1;
 static int last_step_reset_month = -1;
 static int last_step_reset_day = -1;
@@ -457,50 +459,22 @@ static void init_step_counter() {
 
     Serial.println("QMI8658 init OK");
 
-    // Order matters for the QMI8658 pedometer engine:
-    //   1. configPedometer  — writes parameters (temporarily disables accel internally)
-    //   2. enableAccelerometer — accel must be running BEFORE enablePedometer is called
-    //      (enablePedometer returns false if _accel_enabled is false)
-    //   3. enablePedometer  — latches the engine onto the live accel stream
-    // sample_cnt=50 @ 128 Hz => ~0.4 s window, thresholds in ~4 mg/LSB units
-    uint16_t ped_sample_cnt     = 50;
-    uint16_t ped_fix_peak2peak  = 100;  // ~400 mg peak-to-peak
-    uint16_t ped_fix_peak       = 60;   // ~240 mg peak
-    uint16_t ped_time_up        = 300;
-    uint8_t  ped_time_low       = 15;
-    uint8_t  ped_time_cnt_entry = 3;
-    uint8_t  ped_fix_precision  = 0;
-    uint8_t  ped_sig_count      = 1;
-
-    if (!imu.configPedometer(ped_sample_cnt, ped_fix_peak2peak, ped_fix_peak,
-                             ped_time_up, ped_time_low, ped_time_cnt_entry,
-                             ped_fix_precision, ped_sig_count)) {
-        Serial.println("QMI8658 pedometer config failed");
-        imu_ready = false;
-        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-        return;
-    }
-
-    // 128 Hz is required for the QMI8658 pedometer engine to accumulate steps.
-    // Use low-power 128 Hz mode (gyro is disabled, so LOWPOWER is available).
-    // Accel must be enabled BEFORE enablePedometer() is called.
+    // Configure accelerometer at 128 Hz / ±2g for software step detection.
     imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_LOWPOWER_128Hz);
     imu.enableAccelerometer();
-    delay(10);  // allow accel to start streaming before arming the pedometer engine
+    delay(50);
 
-    // Enable pedometer (no interrupt pin needed — we poll).
-    // Do NOT call clearPedometerCounter() here; it races with the enable
-    // command and can leave the counter permanently at 0.
-    if (!imu.enablePedometer(SensorQMI8658::INTERRUPT_PIN_DISABLE)) {
-        Serial.println("QMI8658 pedometer enable failed");
-        imu_ready = false;
-        strncpy(steps_label_text, "-----", sizeof(steps_label_text));
-        return;
-    }
+    // Diagnostic: confirm accel is producing non-zero samples.
+    float ax = 0, ay = 0, az = 0;
+    imu.getAccelerometer(ax, ay, az);
+    Serial.printf("[IMU] accel check: ax=%.3f ay=%.3f az=%.3f\n", ax, ay, az);
 
+    // Initialise software step counter (preserves count across re-inits via step_offset).
+    step_offset += step_count;
     step_count = 0;
-    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
-    Serial.println("QMI8658 pedometer ready");
+    sw_step_counter_init();
+    snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_offset));
+    Serial.printf("Software step counter ready (offset=%lu)\n", static_cast<unsigned long>(step_offset));
 }
 
 static void reset_step_counter_if_new_day() {
@@ -528,12 +502,13 @@ static void reset_step_counter_if_new_day() {
         return;
     }
 
-    imu.clearPedometerCounter();
+    sw_step_counter_reset();
 
     last_step_reset_year = year;
     last_step_reset_month = month;
     last_step_reset_day = day;
     step_count = 0;
+    step_offset = 0;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
     Serial.printf("Step counter reset for %04d-%02d-%02d\n", year, month, day);
 }
@@ -549,8 +524,13 @@ static void update_step_count() {
   }
 
   last_step_read_ms = now_ms;
-  uint32_t new_step_count = imu.getPedometerCounter();
-  Serial.printf("[IMU] pedometer raw=%lu\n", static_cast<unsigned long>(new_step_count));
+
+  // Read raw accelerometer and feed software step detection algorithm
+  float ax = 0, ay = 0, az = 0;
+  imu.getAccelerometer(ax, ay, az);
+  sw_step_counter_feed(ax, ay, az, now_ms);
+
+  uint32_t new_step_count = step_offset + sw_step_counter_get();
 
   if (new_step_count != step_count) {
     step_count = new_step_count;
