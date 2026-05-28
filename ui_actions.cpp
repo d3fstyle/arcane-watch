@@ -2,6 +2,7 @@
 #include "ui/screens.h"
 #include "ui/styles.h"
 #include "ui_bindings.h"
+#include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
 
 extern "C" void action_change_screen(lv_event_t *e);
@@ -158,6 +159,11 @@ extern "C" void action_sync_ntp(lv_event_t *e) {
 extern "C" void action_load_marauder(lv_event_t *e) {
     LV_UNUSED(e);
     marauder_app_open();
+}
+
+extern "C" void action_load_games(lv_event_t *e) {
+    LV_UNUSED(e);
+    games_app_open();
 }
 
 extern "C" void action_update_battery_style(lv_event_t *e) {

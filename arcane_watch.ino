@@ -20,6 +20,7 @@
 #include "ui/ui.h"
 #include "ui/screens.h"
 #include "ui_bindings.h"
+#include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
 
 static uint32_t screen_width;
@@ -844,6 +845,7 @@ void setup() {
 
     ui_init();
     bind_manual_ui_events();
+    games_app_init();
     marauder_app_init();
     Serial.println("UI ready");
 
@@ -860,6 +862,7 @@ void loop() {
   process_time_sync_from_wifi();
   update_step_count();
   ui_tick();
+  games_app_tick();
   marauder_app_tick();
   update_step_label_in_ui();
   action_update_battery_style(nullptr);
