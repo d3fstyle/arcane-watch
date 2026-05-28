@@ -1,6 +1,11 @@
 #include "step_counter_sw.h"
 #include <math.h>
 #include <string.h>
+#include <Arduino.h>
+
+// Debug: print diagnostics every N samples
+static uint32_t debug_sample_count = 0;
+static constexpr uint32_t debug_print_interval = 128; // once per second at 128Hz
 
 // ---------------------------------------------------------------------------
 // Software step counter — robust peak-detection on accelerometer magnitude
@@ -8,18 +13,18 @@
 
 // Filter coefficients
 static constexpr float hp_alpha = 0.85f;   // high-pass: removes gravity/drift
-static constexpr float lp_alpha = 0.08f;   // low-pass: heavier smoothing
+static constexpr float lp_alpha = 0.25f;   // low-pass: faster response for taller peaks
 
 // Timing constraints
-static constexpr uint32_t min_step_interval_ms = 300;
-static constexpr uint32_t max_step_interval_ms = 1500;
+static constexpr uint32_t min_step_interval_ms = 250;
+static constexpr uint32_t max_step_interval_ms = 2000;
 
 // Adaptive threshold
-static constexpr uint16_t rms_window_size = 256;  // ~2s at 128 Hz
-static constexpr float threshold_k = 1.8f;        // multiplier on RMS
-static constexpr float hysteresis_ratio = 0.3f;   // release = threshold * this (deep drop required)
-static constexpr float min_energy_floor = 0.04f;  // minimum RMS to consider steps
-static constexpr float min_peak_amplitude = 0.06f;// absolute minimum peak height
+static constexpr uint16_t rms_window_size = 512;  // ~4s at 128 Hz — slower adaptation
+static constexpr float threshold_k = 1.3f;        // multiplier on RMS
+static constexpr float hysteresis_ratio = 0.4f;   // release = threshold * this
+static constexpr float min_energy_floor = 0.035f; // minimum RMS to consider steps
+static constexpr float min_peak_amplitude = 0.05f;// absolute minimum peak height
 
 // Cadence validation
 static constexpr uint8_t cadence_history_size = 6;
@@ -34,10 +39,10 @@ static constexpr float negative_crossing_threshold = -0.01f;
 // ---------------------------------------------------------------------------
 
 enum class PeakState : uint8_t {
-    IDLE,
-    RISING,
-    PEAK_CANDIDATE,
-    COOLDOWN,
+    PS_IDLE,
+    PS_RISING,
+    PS_PEAK_CANDIDATE,
+    PS_COOLDOWN,
 };
 
 static float hp_prev_raw = 0.0f;
@@ -51,7 +56,7 @@ static bool rms_filled = false;
 
 static float adaptive_threshold = 0.05f;
 static float peak_value = 0.0f;
-static PeakState peak_state = PeakState::IDLE;
+static PeakState peak_state = PeakState::PS_IDLE;
 
 static uint32_t last_step_time_ms = 0;
 static uint32_t step_total = 0;
@@ -61,7 +66,7 @@ static uint8_t cadence_count = 0;
 static uint8_t cadence_index = 0;
 
 // Consecutive valid peaks needed before counting (anti-false-positive)
-static constexpr uint8_t bootstrap_required = 4;
+static constexpr uint8_t bootstrap_required = 3;
 static uint8_t pending_steps = 0;
 static uint32_t pending_first_time = 0;
 
@@ -76,7 +81,7 @@ static uint8_t peak_amp_count = 0;
 
 // Require sustained rising samples before accepting a peak
 static uint8_t rising_sample_count = 0;
-static constexpr uint8_t min_rising_samples = 3;
+static constexpr uint8_t min_rising_samples = 2;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -123,7 +128,7 @@ static float median_of_cadence() {
 }
 
 static bool cadence_valid(uint32_t interval_ms) {
-    if (cadence_count < 3) return true;  // bootstrap phase
+    if (cadence_count < 2) return true;  // bootstrap phase
     float med = median_of_cadence();
     if (med <= 0.0f) return true;
     float ratio = (float)interval_ms / med;
@@ -173,7 +178,7 @@ void sw_step_counter_reset() {
     rms_filled = false;
     adaptive_threshold = 0.05f;
     peak_value = 0.0f;
-    peak_state = PeakState::IDLE;
+    peak_state = PeakState::PS_IDLE;
     last_step_time_ms = 0;
     step_total = 0;
     cadence_count = 0;
@@ -188,6 +193,8 @@ void sw_step_counter_reset() {
 }
 
 void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
+    debug_sample_count++;
+
     // 1. Compute magnitude (orientation-independent)
     float mag = sqrtf(ax * ax + ay * ay + az * az);
 
@@ -209,6 +216,13 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
     }
     float release_threshold = adaptive_threshold * hysteresis_ratio;
 
+    // Debug: periodic diagnostic output
+    if (debug_sample_count % debug_print_interval == 0) {
+        Serial.printf("[STEP-DBG] mag=%.4f hp=%.4f filt=%.4f rms=%.4f thresh=%.4f rel=%.4f state=%d negX=%d steps=%lu\n",
+                      mag, hp_out, filtered, rms, adaptive_threshold, release_threshold,
+                      (int)peak_state, (int)saw_negative_crossing, (unsigned long)step_total);
+    }
+
     // 5. Track negative crossing (signal must oscillate below zero between peaks)
     if (filtered < negative_crossing_threshold) {
         saw_negative_crossing = true;
@@ -216,42 +230,44 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
     // 6. Energy gate — ignore if signal too weak
     if (rms < min_energy_floor) {
-        peak_state = PeakState::IDLE;
+        peak_state = PeakState::PS_IDLE;
         rising_sample_count = 0;
         return;
     }
 
     // 7. Peak detection state machine
     switch (peak_state) {
-        case PeakState::IDLE:
+        case PeakState::PS_IDLE:
             if (filtered > adaptive_threshold && saw_negative_crossing) {
-                peak_state = PeakState::RISING;
+                peak_state = PeakState::PS_RISING;
                 peak_value = filtered;
                 rising_sample_count = 1;
+                Serial.printf("[STEP-DBG] -> RISING filt=%.4f thresh=%.4f\n", filtered, adaptive_threshold);
             }
             break;
 
-        case PeakState::RISING:
+        case PeakState::PS_RISING:
             if (filtered > peak_value) {
                 peak_value = filtered;
                 rising_sample_count++;
             } else {
                 // Slope reversed — require minimum sustained rise
                 if (rising_sample_count >= min_rising_samples) {
-                    peak_state = PeakState::PEAK_CANDIDATE;
+                    peak_state = PeakState::PS_PEAK_CANDIDATE;
+                    Serial.printf("[STEP-DBG] -> PEAK_CAND peak=%.4f rise=%d\n", peak_value, rising_sample_count);
                 } else {
-                    // Too brief, likely noise spike
-                    peak_state = PeakState::COOLDOWN;
+                    peak_state = PeakState::PS_COOLDOWN;
+                    Serial.printf("[STEP-DBG] -> COOLDOWN (short rise=%d)\n", rising_sample_count);
                 }
             }
             break;
 
-        case PeakState::PEAK_CANDIDATE: {
+        case PeakState::PS_PEAK_CANDIDATE: {
             if (filtered > peak_value) {
                 // False reversal, keep rising
                 peak_value = filtered;
                 rising_sample_count++;
-                peak_state = PeakState::RISING;
+                peak_state = PeakState::PS_RISING;
                 break;
             }
 
@@ -264,13 +280,15 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
             // Absolute minimum peak amplitude
             if (peak_value < min_peak_amplitude) {
-                peak_state = PeakState::COOLDOWN;
+                Serial.printf("[STEP-DBG] REJECT: peak %.4f < min %.4f\n", peak_value, min_peak_amplitude);
+                peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
 
             // Peak amplitude consistency vs recent history
             if (!peak_amplitude_consistent(peak_value)) {
-                peak_state = PeakState::COOLDOWN;
+                Serial.printf("[STEP-DBG] REJECT: amplitude inconsistent peak=%.4f\n", peak_value);
+                peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
 
@@ -278,7 +296,8 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
             // Debounce: too soon
             if (last_step_time_ms != 0 && interval < min_step_interval_ms) {
-                peak_state = PeakState::COOLDOWN;
+                Serial.printf("[STEP-DBG] REJECT: debounce %lums\n", (unsigned long)interval);
+                peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
 
@@ -294,7 +313,8 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
             // Cadence validation
             if (last_step_time_ms != 0 && interval <= max_step_interval_ms) {
                 if (!cadence_valid(interval)) {
-                    peak_state = PeakState::COOLDOWN;
+                    Serial.printf("[STEP-DBG] REJECT: cadence %lums median=%.0f\n", (unsigned long)interval, median_of_cadence());
+                    peak_state = PeakState::PS_COOLDOWN;
                     break;
                 }
                 record_cadence(interval);
@@ -309,24 +329,30 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
                 if (pending_steps == 1) {
                     pending_first_time = timestamp_ms;
                 }
+                Serial.printf("[STEP-DBG] BOOTSTRAP %d/%d peak=%.4f interval=%lums\n",
+                              pending_steps, bootstrap_required, peak_value, (unsigned long)interval);
                 if (pending_steps >= bootstrap_required) {
                     step_total += pending_steps;
+                    Serial.printf("[STEP-DBG] BOOTSTRAP COMPLETE, counted %d steps, total=%lu\n",
+                                  bootstrap_required, (unsigned long)step_total);
                 }
                 last_step_time_ms = timestamp_ms;
-                peak_state = PeakState::COOLDOWN;
+                peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
 
             // Accept step
             step_total++;
+            Serial.printf("[STEP-DBG] STEP ACCEPTED peak=%.4f interval=%lums total=%lu\n",
+                          peak_value, (unsigned long)interval, (unsigned long)step_total);
             last_step_time_ms = timestamp_ms;
-            peak_state = PeakState::COOLDOWN;
+            peak_state = PeakState::PS_COOLDOWN;
             break;
         }
 
-        case PeakState::COOLDOWN:
+        case PeakState::PS_COOLDOWN:
             if (filtered < release_threshold) {
-                peak_state = PeakState::IDLE;
+                peak_state = PeakState::PS_IDLE;
                 peak_value = 0.0f;
                 rising_sample_count = 0;
             }

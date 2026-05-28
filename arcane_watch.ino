@@ -470,8 +470,9 @@ static void init_step_counter() {
     Serial.printf("[IMU] accel check: ax=%.3f ay=%.3f az=%.3f\n", ax, ay, az);
 
     // Initialise software step counter (preserves count across re-inits via step_offset).
-    step_offset += step_count;
-    step_count = 0;
+    // step_count already includes step_offset (step_count = step_offset + sw_counter),
+    // so just carry forward the current total as the new offset.
+    step_offset = step_count;
     sw_step_counter_init();
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_offset));
     Serial.printf("Software step counter ready (offset=%lu)\n", static_cast<unsigned long>(step_offset));
