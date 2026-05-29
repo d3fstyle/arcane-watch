@@ -13,22 +13,22 @@ static constexpr uint32_t debug_print_interval = 128; // once per second at 128H
 
 // Filter coefficients
 static constexpr float hp_alpha = 0.85f;   // high-pass: removes gravity/drift
-static constexpr float lp_alpha = 0.25f;   // low-pass: faster response for taller peaks
+static constexpr float lp_alpha = 0.35f;   // low-pass: preserve walking-frequency peaks better
 
 // Timing constraints
 static constexpr uint32_t min_step_interval_ms = 250;
 static constexpr uint32_t max_step_interval_ms = 2000;
 
 // Adaptive threshold
-static constexpr uint16_t rms_window_size = 512;  // ~4s at 128 Hz — slower adaptation
-static constexpr float threshold_k = 1.3f;        // multiplier on RMS
-static constexpr float hysteresis_ratio = 0.4f;   // release = threshold * this
-static constexpr float min_energy_floor = 0.035f; // minimum RMS to consider steps
-static constexpr float min_peak_amplitude = 0.05f;// absolute minimum peak height
+static constexpr uint16_t rms_window_size = 128;  // ~1s at 128 Hz — fast adaptation to walking rhythm
+static constexpr float threshold_k = 1.1f;        // multiplier on RMS — lower = easier to trigger on normal walking
+static constexpr float hysteresis_ratio = 0.35f;  // release = threshold * this
+static constexpr float min_energy_floor = 0.015f; // minimum RMS to consider steps — lowered for gentle walking
+static constexpr float min_peak_amplitude = 0.02f;// absolute minimum peak height — lowered for light steps
 
 // Cadence validation
 static constexpr uint8_t cadence_history_size = 6;
-static constexpr float cadence_tolerance = 0.35f; // ±35% of median interval
+static constexpr float cadence_tolerance = 0.45f; // ±45% of median interval — accommodate irregular gait
 
 // Require the signal to cross negative (below zero) between peaks
 // This ensures a full oscillation cycle, not just noise bumps
@@ -66,7 +66,7 @@ static uint8_t cadence_count = 0;
 static uint8_t cadence_index = 0;
 
 // Consecutive valid peaks needed before counting (anti-false-positive)
-static constexpr uint8_t bootstrap_required = 3;
+static constexpr uint8_t bootstrap_required = 2;
 static uint8_t pending_steps = 0;
 static uint32_t pending_first_time = 0;
 
