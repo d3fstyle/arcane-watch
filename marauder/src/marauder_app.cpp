@@ -849,6 +849,8 @@ static void ble_spam_teardown() {
     app.ble_spam_phase = 0;
 }
 
+static uint32_t attack_packet_count = 0;
+
 void start_ble_attack(BleScanMode mode) {
     if (app.ble_scan_state == BleScanState::running) {
         set_status("BLE already active \xe2\x80\x94 stop first");
@@ -877,8 +879,6 @@ void stop_ble_attack() {
         show_bluetooth_attacks();
     }
 }
-
-static uint32_t attack_packet_count = 0;
 
 void finish_ble_attack() {
     if (app.ble_scan_state != BleScanState::running) {
