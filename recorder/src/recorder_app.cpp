@@ -245,6 +245,8 @@ void back_button_event(lv_event_t *event) {
     if (app.recording) {
         stop_recording();
     }
+    // Disable mic power amplifier to save power
+    digitalWrite(PA_CTRL_PIN, LOW);
     app.active = false;
     if (app.prev_screen) {
         lv_indev_reset(NULL, NULL);
@@ -256,6 +258,11 @@ void back_button_event(lv_event_t *event) {
 
 void ensure_initialized() {
     if (app.initialized) return;
+
+    // Enable PA_CTRL to power microphone bias/amplifier circuit
+    pinMode(PA_CTRL_PIN, OUTPUT);
+    digitalWrite(PA_CTRL_PIN, HIGH);
+    delay(10);  // Allow power to stabilize before configuring ADC
 
     recorder_ui_create(&app.ui);
     lv_obj_add_event_cb(app.ui.record_button, record_button_event, LV_EVENT_CLICKED, nullptr);
@@ -300,6 +307,9 @@ extern "C" void recorder_app_tick() {
 
 extern "C" void recorder_app_open() {
     ensure_initialized();
+    // Re-enable mic power in case it was disabled on back
+    digitalWrite(PA_CTRL_PIN, HIGH);
+    delay(5);
     app.active = true;
     app.prev_screen = lv_scr_act();
     lv_label_set_text(app.ui.status_label, "Ready");
