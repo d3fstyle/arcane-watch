@@ -22,6 +22,8 @@
 #include "ui_bindings.h"
 #include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
+#include "apps/src/apps_app.h"
+#include "recorder/src/recorder_app.h"
 #include "step_counter_sw.h"
 
 static uint32_t screen_width;
@@ -828,6 +830,8 @@ void setup() {
     bind_manual_ui_events();
     games_app_init();
     marauder_app_init();
+    apps_app_init();
+    recorder_app_init();
     Serial.println("UI ready");
 
     if (should_sync_ntp_at_boot()) {
@@ -845,6 +849,8 @@ void loop() {
   ui_tick();
   games_app_tick();
   marauder_app_tick();
+  apps_app_tick();
+  recorder_app_tick();
   update_step_label_in_ui();
   action_update_battery_style(nullptr);
   lv_timer_handler();

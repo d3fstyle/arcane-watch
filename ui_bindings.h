@@ -23,6 +23,7 @@ void action_sync_ntp(lv_event_t *e);
 void action_update_battery_style(lv_event_t *e);
 void action_load_marauder(lv_event_t *e);
 void action_load_games(lv_event_t *e);
+void action_load_apps(lv_event_t *e);
 void action_adjust_watch_brightness_drag(lv_event_t *e);
 void adjust_watch_brightness(int delta);
 void bind_manual_ui_events();

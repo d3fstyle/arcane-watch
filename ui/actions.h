@@ -13,6 +13,7 @@ extern void action_sync_ntp(lv_event_t * e);
 extern void action_update_battery_style(lv_event_t * e);
 extern void action_load_marauder(lv_event_t * e);
 extern void action_load_games(lv_event_t * e);
+extern void action_load_apps(lv_event_t * e);
 
 #ifdef __cplusplus
 }

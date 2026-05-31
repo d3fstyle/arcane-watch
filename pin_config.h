@@ -24,3 +24,11 @@ const int SDMMC_CLK = 2;
 const int SDMMC_CMD = 1;
 const int SDMMC_DATA = 3;
 const int SDMMC_CS = 17;
+
+// Audio codec (ES8311 DAC / ES7210 ADC)
+#define I2S_MCLK_PIN 16
+#define I2S_SCLK_PIN 41
+#define I2S_LRCK_PIN 45
+#define I2S_DSDIN_PIN 40   // ADC data in (ES7210 -> ESP32)
+#define I2S_ASDOUT_PIN 42  // DAC data out (ESP32 -> ES8311)
+#define PA_CTRL_PIN 46     // Power amplifier control

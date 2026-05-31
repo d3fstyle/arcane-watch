@@ -4,6 +4,7 @@
 #include "ui_bindings.h"
 #include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
+#include "apps/src/apps_app.h"
 
 extern "C" void action_change_screen(lv_event_t *e);
 extern "C" void enter_deep_sleep();
@@ -164,6 +165,11 @@ extern "C" void action_load_marauder(lv_event_t *e) {
 extern "C" void action_load_games(lv_event_t *e) {
     LV_UNUSED(e);
     games_app_open();
+}
+
+extern "C" void action_load_apps(lv_event_t *e) {
+    LV_UNUSED(e);
+    apps_app_open();
 }
 
 extern "C" void action_update_battery_style(lv_event_t *e) {
