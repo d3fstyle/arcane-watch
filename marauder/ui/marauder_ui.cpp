@@ -180,6 +180,13 @@ void marauder_ui_create(MarauderUiRefs *ui) {
     lv_obj_set_style_text_color(ui->wifi_stop_label, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_add_flag(ui->wifi_stop_button, LV_OBJ_FLAG_HIDDEN);
 
+    // BLE stop button — same style, hidden initially
+    ui->ble_stop_button = create_action_button(screen, 160, kBackButtonY, "Stop", &ui->ble_stop_label);
+    lv_obj_set_size(ui->ble_stop_button, 226, 48);
+    lv_obj_set_style_border_color(ui->ble_stop_button, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(ui->ble_stop_label, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_flag(ui->ble_stop_button, LV_OBJ_FLAG_HIDDEN);
+
     ui->results_list = lv_list_create(screen);
     lv_obj_set_pos(ui->results_list, 24, kResultsListY);
     lv_obj_set_size(ui->results_list, 362, kResultsListH);

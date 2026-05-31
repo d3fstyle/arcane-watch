@@ -104,6 +104,13 @@ struct MarauderAppState {
     BleScanEntry ble_entries[kMaxVisibleBleDevices];
     size_t ble_entry_count = 0;
     lv_obj_t *prev_screen = nullptr;
+    // Auto-timeout: auto-stop scans/attacks after this duration (5 min)
+    static constexpr uint32_t kAutoTimeoutMs = 5 * 60 * 1000;
+    uint32_t scan_start_ms = 0;
+    // Non-blocking BLE spam state machine
+    bool ble_spam_nimble_up = false;
+    uint8_t ble_spam_phase = 0;  // 0=build+start, 1=dwell, 2=stop+next
+    uint32_t ble_spam_phase_ms = 0;
 };
 
 MarauderAppState app;
@@ -444,6 +451,7 @@ void show_main_menu() {
 
 void show_bluetooth_menu() {
     app.view = AppView::bluetooth_menu;
+    set_hidden(app.ui.ble_stop_button, true);
     lv_label_set_text(app.ui.title_label, "Bluetooth");
     hide_all_action_buttons();
     set_hidden(app.ui.bt_all_button, false);
@@ -484,7 +492,8 @@ void show_bluetooth_results() {
     // No action buttons visible — expand list to use the freed space.
     lv_obj_set_pos(app.ui.results_list, 24, 145);
     lv_obj_set_size(app.ui.results_list, 362, 245);
-    lv_label_set_text(app.ui.back_label, "Stop");
+    lv_label_set_text(app.ui.back_label, "Back");
+    set_hidden(app.ui.ble_stop_button, false);
 }
 
 void show_wifi_menu() {
@@ -523,6 +532,7 @@ void show_wifi_results() {
     lv_obj_set_pos(app.ui.results_list, 24, 145);
     lv_obj_set_size(app.ui.results_list, 362, 245);
     lv_label_set_text(app.ui.back_label, "Back");
+    set_hidden(app.ui.ble_stop_button, true);
     set_hidden(app.ui.wifi_stop_button, false);
 }
 
@@ -562,6 +572,7 @@ void upsert_ble_entry(const NimBLEAdvertisedDevice &advertised_device) {
 void stop_ble_scan() {
     if (!app.ble_initialized) {
         app.ble_scan_state = BleScanState::idle;
+        set_hidden(app.ui.ble_stop_button, true);
         return;
     }
 
@@ -575,6 +586,7 @@ void stop_ble_scan() {
     NimBLEDevice::deinit();
     app.ble_initialized = false;
     app.ble_scan_state = BleScanState::idle;
+    set_hidden(app.ui.ble_stop_button, true);
     if (app.active) {
         show_bluetooth_menu();
     }
@@ -731,63 +743,123 @@ static NimBLEAdvertisementData ble_build_payload(BleScanMode mode) {
     return adv;
 }
 
-static void ble_spam_tick(BleScanMode mode) {
-    // Spam All: cycle one payload type per tick
-    static uint8_t spam_all_idx = 0;
-    const BleScanMode spam_all_cycle[] = {
-        BleScanMode::sour_apple,
-        BleScanMode::swiftpair,
-        BleScanMode::samsung,
-        BleScanMode::google,
-        BleScanMode::flipper_spam,
-    };
+// Non-blocking BLE spam: keeps NimBLE initialized, only cycles advertisements.
+// Returns immediately each call; uses app.ble_spam_phase to track progress.
+static uint8_t spam_all_idx = 0;
 
-    BleScanMode payload_mode = mode;
-    if (mode == BleScanMode::spam_all) {
-        payload_mode = spam_all_cycle[spam_all_idx % 5];
-        ++spam_all_idx;
-    }
+static void ble_spam_tick_nonblocking(BleScanMode mode) {
+    uint32_t now = millis();
 
-    // Check free heap before attempting BLE init — abort if critically low
-    if (ESP.getFreeHeap() < 40000) {
-        delay(50);
+    // Phase 0: build payload and start advertising
+    if (app.ble_spam_phase == 0) {
+        // Check free heap
+        if (ESP.getFreeHeap() < 40000) {
+            app.ble_spam_phase_ms = now;
+            app.ble_spam_phase = 1;  // wait a bit
+            return;
+        }
+
+        // Determine which payload to send
+        BleScanMode payload_mode = mode;
+        if (mode == BleScanMode::spam_all) {
+            const BleScanMode spam_all_cycle[] = {
+                BleScanMode::sour_apple,
+                BleScanMode::swiftpair,
+                BleScanMode::samsung,
+                BleScanMode::google,
+                BleScanMode::flipper_spam,
+            };
+            payload_mode = spam_all_cycle[spam_all_idx % 5];
+            ++spam_all_idx;
+        }
+
+        // Initialize NimBLE once and keep it up
+        if (!app.ble_spam_nimble_up) {
+            ble_set_random_mac();
+            NimBLEDevice::init("");
+            app.ble_spam_nimble_up = true;
+        } else {
+            // Rotate MAC periodically (every 10 packets) to avoid filtering
+            if ((spam_all_idx % 10) == 0) {
+                ble_set_random_mac();
+            }
+        }
+
+        NimBLEServer *server = NimBLEDevice::createServer();
+        if (!server) {
+            app.ble_spam_phase_ms = now;
+            app.ble_spam_phase = 1;
+            return;
+        }
+        NimBLEAdvertising *adv = server->getAdvertising();
+        if (!adv) {
+            app.ble_spam_phase_ms = now;
+            app.ble_spam_phase = 1;
+            return;
+        }
+
+        NimBLEAdvertisementData adv_data = ble_build_payload(payload_mode);
+        adv->setAdvertisementData(adv_data);
+        adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
+        adv->setMinInterval(0x20);
+        adv->setMaxInterval(0x20);
+        adv->start();
+
+        app.ble_spam_phase = 1;
+        app.ble_spam_phase_ms = now;
         return;
     }
 
-    ble_set_random_mac();
-    NimBLEDevice::init("");
-    NimBLEServer *server = NimBLEDevice::createServer();
-    if (!server) {
+    // Phase 1: dwell — wait 50ms for the advertisement to be broadcast
+    if (app.ble_spam_phase == 1) {
+        if (now - app.ble_spam_phase_ms < 50) {
+            return;  // yield to LVGL
+        }
+        // Stop advertising
+        NimBLEServer *server = NimBLEDevice::createServer();
+        if (server) {
+            NimBLEAdvertising *adv = server->getAdvertising();
+            if (adv) adv->stop();
+        }
+        app.ble_spam_phase = 2;
+        app.ble_spam_phase_ms = now;
+        return;
+    }
+
+    // Phase 2: brief settle, then cycle back to phase 0
+    if (app.ble_spam_phase == 2) {
+        if (now - app.ble_spam_phase_ms < 5) {
+            return;  // yield to LVGL
+        }
+        app.ble_spam_phase = 0;
+        return;
+    }
+}
+
+static void ble_spam_teardown() {
+    if (app.ble_spam_nimble_up) {
+        NimBLEServer *server = NimBLEDevice::createServer();
+        if (server) {
+            NimBLEAdvertising *adv = server->getAdvertising();
+            if (adv) adv->stop();
+        }
         NimBLEDevice::deinit();
-        delay(50);
-        return;
+        app.ble_spam_nimble_up = false;
     }
-    NimBLEAdvertising *adv = server->getAdvertising();
-    if (!adv) {
-        NimBLEDevice::deinit();
-        delay(50);
-        return;
-    }
-    NimBLEAdvertisementData adv_data = ble_build_payload(payload_mode);
-    adv->setAdvertisementData(adv_data);
-    adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
-    adv->setMinInterval(0x20);
-    adv->setMaxInterval(0x20);
-    adv->start();
-    delay(50);  // longer dwell: reduces init/deinit thrashing, feeds WDT
-    adv->stop();
-    delay(5);   // brief settle before deinit
-    NimBLEDevice::deinit();
-    delay(10);  // allow heap to consolidate
+    app.ble_spam_phase = 0;
 }
 
 void start_ble_attack(BleScanMode mode) {
     if (app.ble_scan_state == BleScanState::running) {
-        set_status("BLE already active — stop first");
+        set_status("BLE already active \xe2\x80\x94 stop first");
         return;
     }
 
     app.ble_mode = mode;
+    app.ble_spam_phase = 0;
+    app.ble_spam_nimble_up = false;
+    attack_packet_count = 0;
+    app.scan_start_ms = millis();
     show_bluetooth_results();
     clear_results();
     add_result_header(ble_mode_title(mode));
@@ -799,6 +871,8 @@ void start_ble_attack(BleScanMode mode) {
 
 void stop_ble_attack() {
     app.ble_scan_state = BleScanState::idle;
+    ble_spam_teardown();
+    set_hidden(app.ui.ble_stop_button, true);
     if (app.active) {
         show_bluetooth_attacks();
     }
@@ -811,8 +885,11 @@ void finish_ble_attack() {
         return;
     }
 
-    ble_spam_tick(app.ble_mode);
-    ++attack_packet_count;
+    ble_spam_tick_nonblocking(app.ble_mode);
+    // Count a packet each time we complete a full cycle (phase wraps to 0)
+    if (app.ble_spam_phase == 0) {
+        ++attack_packet_count;
+    }
 
     char line[80] = {};
     snprintf(line, sizeof(line), "%s  %lu pkts", ble_mode_title(app.ble_mode), (unsigned long)attack_packet_count);
@@ -1051,6 +1128,7 @@ void start_wifi_mode(WiFiMode mode) {
     }
     app.wifi_scan_state = WiFiScanState::running;
     app.wifi_last_chan_hop_ms = millis();
+    app.scan_start_ms = millis();
     wifi_scan_obj.StartScan(wifi_mode_to_constant(mode));
     set_status(wifi_mode_title(mode));
 }
@@ -1095,6 +1173,7 @@ void start_ble_scan(BleScanMode mode) {
 
     app.ble_initialized = true;
     app.ble_scan_state = BleScanState::running;
+    app.scan_start_ms = millis();
     set_status(ble_mode_title(mode));
 }
 
@@ -1164,6 +1243,32 @@ void finish_ble_scan() {
     set_status(line);
 }
 
+// Freezes the BLE scan/attack but stays on the results view for scrolling.
+void stop_ble_freeze() {
+    if (app.ble_scan_state != BleScanState::running) {
+        return;
+    }
+    if (is_ble_attack(app.ble_mode)) {
+        ble_spam_teardown();
+    } else {
+        if (app.ble_initialized) {
+            NimBLEScan *scan = NimBLEDevice::getScan();
+            if (scan && scan->isScanning()) scan->stop();
+            if (scan) scan->clearResults();
+            NimBLEDevice::deinit();
+            app.ble_initialized = false;
+        }
+    }
+    app.ble_scan_state = BleScanState::idle;
+    set_hidden(app.ui.ble_stop_button, true);
+    set_status("Stopped \xe2\x80\x94 scroll freely. Press Back to return.");
+}
+
+void ble_stop_button_event(lv_event_t *event) {
+    LV_UNUSED(event);
+    stop_ble_freeze();
+}
+
 void wifi_stop_button_event(lv_event_t *event) {
     LV_UNUSED(event);
     stop_wifi_scan_freeze();
@@ -1207,12 +1312,23 @@ void back_button_event(lv_event_t *event) {
         return;
     }
 
+    if (app.view == AppView::bluetooth_results) {
+        // Already stopped (via Stop button or timeout) — just navigate back
+        set_hidden(app.ui.ble_stop_button, true);
+        if (is_ble_attack(app.ble_mode)) {
+            show_bluetooth_attacks();
+        } else {
+            show_bluetooth_menu();
+        }
+        return;
+    }
+
     if (app.view == AppView::bluetooth_attacks) {
         show_bluetooth_menu();
         return;
     }
 
-    if (app.view == AppView::bluetooth_menu || app.view == AppView::bluetooth_results) {
+    if (app.view == AppView::bluetooth_menu) {
         show_main_menu();
         return;
     }
@@ -1391,6 +1507,7 @@ void ensure_initialized() {
     lv_obj_add_event_cb(app.ui.wifi_chan_analyzer_button,  wifi_chan_analyzer_button_event,  LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_scans_attacks_button, wifi_scans_attacks_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_stop_button,          wifi_stop_button_event,          LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(app.ui.ble_stop_button,           ble_stop_button_event,           LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_beacon_spam_button,   wifi_beacon_spam_button_event,   LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_deauth_attack_button, wifi_deauth_attack_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.wifi_auth_flood_button,    wifi_auth_flood_button_event,    LV_EVENT_CLICKED, nullptr);
@@ -1426,6 +1543,19 @@ extern "C" void marauder_app_init() {
 extern "C" void marauder_app_tick() {
     if (!app.active) {
         return;
+    }
+
+    // Auto-timeout watchdog: stop any running scan/attack after kAutoTimeoutMs
+    uint32_t now = millis();
+    if (app.wifi_scan_state == WiFiScanState::running &&
+        (now - app.scan_start_ms >= app.kAutoTimeoutMs)) {
+        stop_wifi_scan_freeze();
+        set_status("Auto-stopped (5 min timeout)");
+    }
+    if (app.ble_scan_state == BleScanState::running &&
+        (now - app.scan_start_ms >= app.kAutoTimeoutMs)) {
+        stop_ble_freeze();
+        set_status("Auto-stopped (5 min timeout)");
     }
 
     if (app.wifi_scan_state == WiFiScanState::running) {

@@ -77,6 +77,9 @@ struct MarauderUiRefs {
     // Stop button shown during wifi_results to freeze live updates for scrolling
     lv_obj_t *wifi_stop_button;
     lv_obj_t *wifi_stop_label;
+    // Stop button shown during bluetooth_results to freeze BLE scan/attack
+    lv_obj_t *ble_stop_button;
+    lv_obj_t *ble_stop_label;
 };
 
 void marauder_ui_create(MarauderUiRefs *ui);
