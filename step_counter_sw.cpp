@@ -3,9 +3,13 @@
 #include <string.h>
 #include <Arduino.h>
 
-// Debug: print diagnostics every N samples
+// Uncomment to enable serial debug output (costs ~200us per step event at 115200 baud)
+// #define STEP_DEBUG
+
+#ifdef STEP_DEBUG
 static uint32_t debug_sample_count = 0;
 static constexpr uint32_t debug_print_interval = 128; // once per second at 128Hz
+#endif
 
 // ---------------------------------------------------------------------------
 // Software step counter — robust peak-detection on accelerometer magnitude
@@ -87,11 +91,17 @@ static constexpr uint8_t min_rising_samples = 2;
 // Helpers
 // ---------------------------------------------------------------------------
 
-static float compute_rms() {
+// Returns mean-square (NOT root-mean-square) to avoid per-sample sqrtf
+static float compute_mean_sq() {
     uint16_t n = rms_filled ? rms_window_size : rms_index;
     if (n == 0) return 0.0f;
-    return sqrtf(rms_sum_sq / (float)n);
+    return rms_sum_sq / (float)n;
 }
+
+// Only used for debug output
+#ifdef STEP_DEBUG
+static inline float compute_rms() { return sqrtf(compute_mean_sq()); }
+#endif
 
 static void update_rms(float sample) {
     float old = rms_buffer[rms_index];
@@ -193,10 +203,15 @@ void sw_step_counter_reset() {
 }
 
 void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
+#ifdef STEP_DEBUG
     debug_sample_count++;
+#endif
 
     // 1. Compute magnitude (orientation-independent)
-    float mag = sqrtf(ax * ax + ay * ay + az * az);
+    //    Use sqrtf here — needed for HP filter which operates in linear domain.
+    //    On ESP32-S3 with FPU this is ~14 cycles.
+    float mag_sq = ax * ax + ay * ay + az * az;
+    float mag = sqrtf(mag_sq);
 
     // 2. High-pass filter (remove gravity ~1g and slow drift)
     float hp_out = hp_alpha * (hp_prev_out + mag - hp_prev_raw);
@@ -207,29 +222,36 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
     lp_out = lp_out + lp_alpha * (hp_out - lp_out);
     float filtered = lp_out;
 
-    // 4. Update RMS and adaptive threshold
+    // 4. Update RMS and adaptive threshold (squared domain — no sqrtf)
     update_rms(filtered);
-    float rms = compute_rms();
-    adaptive_threshold = threshold_k * rms;
-    if (adaptive_threshold < min_energy_floor) {
-        adaptive_threshold = min_energy_floor;
+    float mean_sq = compute_mean_sq();
+    // threshold_k * sqrt(mean_sq) == sqrt(threshold_k² * mean_sq) — compare in squared domain
+    float threshold_sq = threshold_k * threshold_k * mean_sq;
+    float energy_floor_sq = min_energy_floor * min_energy_floor;
+    if (threshold_sq < energy_floor_sq) {
+        threshold_sq = energy_floor_sq;
     }
+    // For state machine comparisons we still need linear threshold (filtered is linear)
+    adaptive_threshold = sqrtf(threshold_sq);
     float release_threshold = adaptive_threshold * hysteresis_ratio;
 
+#ifdef STEP_DEBUG
     // Debug: periodic diagnostic output
     if (debug_sample_count % debug_print_interval == 0) {
+        float rms = compute_rms();
         Serial.printf("[STEP-DBG] mag=%.4f hp=%.4f filt=%.4f rms=%.4f thresh=%.4f rel=%.4f state=%d negX=%d steps=%lu\n",
                       mag, hp_out, filtered, rms, adaptive_threshold, release_threshold,
                       (int)peak_state, (int)saw_negative_crossing, (unsigned long)step_total);
     }
+#endif
 
     // 5. Track negative crossing (signal must oscillate below zero between peaks)
     if (filtered < negative_crossing_threshold) {
         saw_negative_crossing = true;
     }
 
-    // 6. Energy gate — ignore if signal too weak
-    if (rms < min_energy_floor) {
+    // 6. Energy gate — ignore if signal too weak (squared comparison, no sqrtf)
+    if (mean_sq < energy_floor_sq) {
         peak_state = PeakState::PS_IDLE;
         rising_sample_count = 0;
         return;
@@ -242,7 +264,9 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
                 peak_state = PeakState::PS_RISING;
                 peak_value = filtered;
                 rising_sample_count = 1;
+#ifdef STEP_DEBUG
                 Serial.printf("[STEP-DBG] -> RISING filt=%.4f thresh=%.4f\n", filtered, adaptive_threshold);
+#endif
             }
             break;
 
@@ -254,10 +278,14 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
                 // Slope reversed — require minimum sustained rise
                 if (rising_sample_count >= min_rising_samples) {
                     peak_state = PeakState::PS_PEAK_CANDIDATE;
+#ifdef STEP_DEBUG
                     Serial.printf("[STEP-DBG] -> PEAK_CAND peak=%.4f rise=%d\n", peak_value, rising_sample_count);
+#endif
                 } else {
                     peak_state = PeakState::PS_COOLDOWN;
+#ifdef STEP_DEBUG
                     Serial.printf("[STEP-DBG] -> COOLDOWN (short rise=%d)\n", rising_sample_count);
+#endif
                 }
             }
             break;
@@ -280,14 +308,18 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
             // Absolute minimum peak amplitude
             if (peak_value < min_peak_amplitude) {
+#ifdef STEP_DEBUG
                 Serial.printf("[STEP-DBG] REJECT: peak %.4f < min %.4f\n", peak_value, min_peak_amplitude);
+#endif
                 peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
 
             // Peak amplitude consistency vs recent history
             if (!peak_amplitude_consistent(peak_value)) {
+#ifdef STEP_DEBUG
                 Serial.printf("[STEP-DBG] REJECT: amplitude inconsistent peak=%.4f\n", peak_value);
+#endif
                 peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
@@ -296,7 +328,9 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
             // Debounce: too soon
             if (last_step_time_ms != 0 && interval < min_step_interval_ms) {
+#ifdef STEP_DEBUG
                 Serial.printf("[STEP-DBG] REJECT: debounce %lums\n", (unsigned long)interval);
+#endif
                 peak_state = PeakState::PS_COOLDOWN;
                 break;
             }
@@ -313,7 +347,9 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
             // Cadence validation
             if (last_step_time_ms != 0 && interval <= max_step_interval_ms) {
                 if (!cadence_valid(interval)) {
+#ifdef STEP_DEBUG
                     Serial.printf("[STEP-DBG] REJECT: cadence %lums median=%.0f\n", (unsigned long)interval, median_of_cadence());
+#endif
                     peak_state = PeakState::PS_COOLDOWN;
                     break;
                 }
@@ -329,12 +365,16 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
                 if (pending_steps == 1) {
                     pending_first_time = timestamp_ms;
                 }
+#ifdef STEP_DEBUG
                 Serial.printf("[STEP-DBG] BOOTSTRAP %d/%d peak=%.4f interval=%lums\n",
                               pending_steps, bootstrap_required, peak_value, (unsigned long)interval);
+#endif
                 if (pending_steps >= bootstrap_required) {
                     step_total += pending_steps;
+#ifdef STEP_DEBUG
                     Serial.printf("[STEP-DBG] BOOTSTRAP COMPLETE, counted %d steps, total=%lu\n",
                                   bootstrap_required, (unsigned long)step_total);
+#endif
                 }
                 last_step_time_ms = timestamp_ms;
                 peak_state = PeakState::PS_COOLDOWN;
@@ -343,8 +383,10 @@ void sw_step_counter_feed(float ax, float ay, float az, uint32_t timestamp_ms) {
 
             // Accept step
             step_total++;
+#ifdef STEP_DEBUG
             Serial.printf("[STEP-DBG] STEP ACCEPTED peak=%.4f interval=%lums total=%lu\n",
                           peak_value, (unsigned long)interval, (unsigned long)step_total);
+#endif
             last_step_time_ms = timestamp_ms;
             peak_state = PeakState::PS_COOLDOWN;
             break;
