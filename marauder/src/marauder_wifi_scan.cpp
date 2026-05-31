@@ -10208,8 +10208,10 @@ void WiFiScan::main(uint32_t currentTime)
     this->packetRateLoop(currentTime); 
   }
   else if (currentScanMode == WIFI_ATTACK_AUTH) {
-    for (int i = 0; i < 55; i++)
+    for (int i = 0; i < 55; i++) {
       this->sendProbeAttack(currentTime);
+      if ((i % 10) == 9) delay(1);  // yield to prevent WDT reset
+    }
 
     /*if (currentTime - initTime >= 1000) {
       initTime = millis();
@@ -10246,8 +10248,9 @@ void WiFiScan::main(uint32_t currentTime)
     for (int i = 0; i < access_points->size(); i++) {
       AccessPoint access_point = access_points->get(i);
       if (access_point.selected) {
-        for (int i = 0; i < 55; i++) {
+        for (int j = 0; j < 55; j++) {
           this->sendDeauthFrame(access_point.bssid, access_point.channel, dst_mac_bytes);
+          if ((j % 10) == 9) delay(1);  // yield to prevent WDT reset
         }
       }
     }
@@ -10258,6 +10261,7 @@ void WiFiScan::main(uint32_t currentTime)
     convertMacStringToUint8(this->dst_mac, dst_mac_bytes);
     for (int i = 0; i < 55; i++) {
       this->sendDeauthFrame(this->src_mac, this->set_channel, dst_mac_bytes);
+      if ((i % 10) == 9) delay(1);  // yield to prevent WDT reset
     }
 
     if (currentTime - initTime >= 1000) {
@@ -10280,8 +10284,10 @@ void WiFiScan::main(uint32_t currentTime)
             Station cur_sta = stations->get(cur_ap.stations->get(i));
 
             // Send deauths for each selected AP's selected Station
-            for (int y = 0; y < 25; y++)
+            for (int y = 0; y < 25; y++) {
               this->sendDeauthFrame(cur_ap.bssid, cur_ap.channel, cur_sta.mac);
+              if ((y % 10) == 9) delay(1);  // yield to prevent WDT reset
+            }
 
             // Display packets sent on screen
             /*if (currentTime - initTime >= 1000) {
@@ -10327,6 +10333,7 @@ void WiFiScan::main(uint32_t currentTime)
     for (int i = 0; i < access_points->size(); i++) {
       if (access_points->get(i).selected)
         this->broadcastCustomBeacon(currentTime, access_points->get(i), currentScanMode);
+      if ((i % 10) == 9) delay(1);  // yield to prevent WDT reset
     }
 
     /*if (currentTime - initTime >= 1000) {

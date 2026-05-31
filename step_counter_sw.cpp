@@ -22,7 +22,7 @@ static constexpr uint32_t max_step_interval_ms = 2000;
 // Adaptive threshold
 static constexpr uint16_t rms_window_size = 128;  // ~1s at 128 Hz — fast adaptation to walking rhythm
 static constexpr float threshold_k = 1.1f;        // multiplier on RMS — lower = easier to trigger on normal walking
-static constexpr float hysteresis_ratio = 0.35f;  // release = threshold * this
+static constexpr float hysteresis_ratio = 0.25f;  // release = threshold * this
 static constexpr float min_energy_floor = 0.015f; // minimum RMS to consider steps — lowered for gentle walking
 static constexpr float min_peak_amplitude = 0.02f;// absolute minimum peak height — lowered for light steps
 

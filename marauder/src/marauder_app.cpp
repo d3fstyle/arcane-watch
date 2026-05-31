@@ -1,6 +1,7 @@
 #include "marauder_app.h"
 
 #include <Arduino.h>
+#include <Esp.h>
 #include <NimBLEDevice.h>
 #include <lvgl.h>
 #include <string.h>
@@ -747,19 +748,37 @@ static void ble_spam_tick(BleScanMode mode) {
         ++spam_all_idx;
     }
 
+    // Check free heap before attempting BLE init — abort if critically low
+    if (ESP.getFreeHeap() < 40000) {
+        delay(50);
+        return;
+    }
+
     ble_set_random_mac();
     NimBLEDevice::init("");
     NimBLEServer *server = NimBLEDevice::createServer();
+    if (!server) {
+        NimBLEDevice::deinit();
+        delay(50);
+        return;
+    }
     NimBLEAdvertising *adv = server->getAdvertising();
+    if (!adv) {
+        NimBLEDevice::deinit();
+        delay(50);
+        return;
+    }
     NimBLEAdvertisementData adv_data = ble_build_payload(payload_mode);
     adv->setAdvertisementData(adv_data);
     adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
     adv->setMinInterval(0x20);
     adv->setMaxInterval(0x20);
     adv->start();
-    delay(20);
+    delay(50);  // longer dwell: reduces init/deinit thrashing, feeds WDT
     adv->stop();
+    delay(5);   // brief settle before deinit
     NimBLEDevice::deinit();
+    delay(10);  // allow heap to consolidate
 }
 
 void start_ble_attack(BleScanMode mode) {
