@@ -5,31 +5,26 @@
 #include <string.h>
 #include <SPI.h>
 #include <SD.h>
-#include <driver/i2s.h>
+#include <ESP_I2S.h>
 #include <Wire.h>
 
 #include "../../ui/ui.h"
 #include "../../ui/screens.h"
 #include "../ui/recorder_ui.h"
 #include "../../pin_config.h"
+#include "es8311.h"
 
-// ES7210 I2C address
-#define ES7210_ADDR 0x40
+#define ES8311_I2C_NUM 0
 
-// I2S configuration for recording
-#define I2S_REC_PORT I2S_NUM_1
-#define REC_SAMPLE_RATE 44100
+#define REC_SAMPLE_RATE 16000
 #define REC_BITS_PER_SAMPLE 16
-#define REC_CHANNELS 1
-#define REC_DMA_BUF_COUNT 8
-#define REC_DMA_BUF_LEN 512
-
-// WAV header size
-#define WAV_HEADER_SIZE 44
+#define REC_CHANNELS 2
 
 // SD card via SPI
 static SPIClass sd_spi(HSPI);
 static bool sd_ready = false;
+static I2SClass recorder_i2s;
+static es8311_handle_t recorder_codec = nullptr;
 
 static bool init_sd_card() {
     if (sd_ready) return true;
@@ -57,74 +52,55 @@ struct RecorderAppState {
     uint32_t record_start_ms = 0;
     int file_counter = 0;
     char time_buf[16] = {};
+    uint32_t last_audio_log_ms = 0;
 };
 
 RecorderAppState app;
 
-// --- ES7210 register setup via I2C ---
+bool recorder_audio_init() {
+    recorder_i2s.setPins(I2S_SCLK_PIN, I2S_LRCK_PIN, I2S_DSDIN_PIN, I2S_ASDOUT_PIN, I2S_MCLK_PIN);
+    if (!recorder_i2s.begin(I2S_MODE_STD, REC_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH)) {
+        Serial.printf("[Recorder] I2S begin failed, err=%d\n", recorder_i2s.lastError());
+        return false;
+    }
 
-void es7210_write_reg(uint8_t reg, uint8_t val) {
-    Wire.beginTransmission(ES7210_ADDR);
-    Wire.write(reg);
-    Wire.write(val);
-    Wire.endTransmission();
-}
+    if (!recorder_codec) {
+        recorder_codec = es8311_create(ES8311_I2C_NUM, ES8311_ADDRRES_0);
+        if (!recorder_codec) {
+            Serial.println("[Recorder] ES8311 create failed");
+            return false;
+        }
+    }
 
-void es7210_init() {
-    // Reset
-    es7210_write_reg(0x00, 0xFF);
-    delay(10);
-    es7210_write_reg(0x00, 0x41);  // Normal operation
+    const es8311_clock_config_t clk = {
+        .mclk_inverted = false,
+        .sclk_inverted = false,
+        .mclk_from_mclk_pin = true,
+        .mclk_frequency = REC_SAMPLE_RATE * 256,
+        .sample_frequency = REC_SAMPLE_RATE,
+    };
 
-    // Clock configuration for 44.1kHz
-    es7210_write_reg(0x01, 0x20);  // CLK ON
-    es7210_write_reg(0x02, 0xC1);  // Master mode, MCLK from pin
-    es7210_write_reg(0x03, 0x04);  // LRCK divider high
-    es7210_write_reg(0x04, 0x01);  // LRCK divider low (MCLK/LRCK = 256)
-    es7210_write_reg(0x05, 0x00);  // SCLK divider
-
-    // ADC configuration
-    es7210_write_reg(0x06, 0x00);  // I2S mode, 16-bit
-    es7210_write_reg(0x07, 0x20);  // TDM mode off, left-justified
-    es7210_write_reg(0x08, 0x10);  // Mono - use MIC1 channel
-
-    // Analog configuration - MIC1 input
-    es7210_write_reg(0x40, 0x42);  // MIC1 preamp gain +24dB
-    es7210_write_reg(0x41, 0x70);  // MIC bias
-    es7210_write_reg(0x42, 0x42);  // Analog gain MIC1
-    es7210_write_reg(0x43, 0x1E);  // ADC digital gain
-    es7210_write_reg(0x44, 0x03);  // ADC power on, MIC1 on
-
-    // Power up
-    es7210_write_reg(0x4B, 0x0F);  // Power up MIC1-4
-    es7210_write_reg(0x4C, 0x0F);  // ADC power up
-}
-
-void i2s_rec_init() {
-    i2s_config_t i2s_config = {};
-    i2s_config.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
-    i2s_config.sample_rate = REC_SAMPLE_RATE;
-    i2s_config.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-    i2s_config.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
-    i2s_config.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-    i2s_config.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-    i2s_config.dma_buf_count = REC_DMA_BUF_COUNT;
-    i2s_config.dma_buf_len = REC_DMA_BUF_LEN;
-    i2s_config.use_apll = true;
-    i2s_config.tx_desc_auto_clear = false;
-    i2s_config.fixed_mclk = REC_SAMPLE_RATE * 256;
-
-    i2s_driver_install(I2S_REC_PORT, &i2s_config, 0, NULL);
-
-    i2s_pin_config_t pin_config = {};
-    pin_config.mck_io_num = I2S_MCLK_PIN;
-    pin_config.bck_io_num = I2S_SCLK_PIN;
-    pin_config.ws_io_num = I2S_LRCK_PIN;
-    pin_config.data_in_num = I2S_DSDIN_PIN;
-    pin_config.data_out_num = I2S_PIN_NO_CHANGE;
-
-    i2s_set_pin(I2S_REC_PORT, &pin_config);
-    i2s_zero_dma_buffer(I2S_REC_PORT);
+    esp_err_t err = es8311_init(recorder_codec, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
+    if (err != ESP_OK) {
+        Serial.printf("[Recorder] ES8311 init failed: %d\n", (int)err);
+        return false;
+    }
+    err = es8311_sample_frequency_config(recorder_codec, clk.mclk_frequency, clk.sample_frequency);
+    if (err != ESP_OK) {
+        Serial.printf("[Recorder] ES8311 sample rate failed: %d\n", (int)err);
+        return false;
+    }
+    err = es8311_microphone_config(recorder_codec, false);
+    if (err != ESP_OK) {
+        Serial.printf("[Recorder] ES8311 mic config failed: %d\n", (int)err);
+        return false;
+    }
+    err = es8311_microphone_gain_set(recorder_codec, ES8311_MIC_GAIN_24DB);
+    if (err != ESP_OK) {
+        Serial.printf("[Recorder] ES8311 mic gain failed: %d\n", (int)err);
+        return false;
+    }
+    return true;
 }
 
 void write_wav_header(File &file, uint32_t sample_rate, uint16_t bits, uint16_t channels, uint32_t data_size) {
@@ -203,11 +179,9 @@ void start_recording() {
     app.recorded_bytes = 0;
     write_wav_header(app.wav_file, REC_SAMPLE_RATE, REC_BITS_PER_SAMPLE, REC_CHANNELS, 0);
 
-    // Start I2S
-    i2s_start(I2S_REC_PORT);
-
     app.recording = true;
     app.record_start_ms = millis();
+    app.last_audio_log_ms = 0;
     lv_label_set_text(app.ui.record_label, "Stop");
     lv_obj_set_style_border_color(app.ui.record_button, lv_color_hex(RECORDER_COLOR_RECORDING), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_label_set_text(app.ui.status_label, "Recording...");
@@ -217,8 +191,6 @@ void stop_recording() {
     if (!app.recording) return;
 
     app.recording = false;
-    i2s_stop(I2S_REC_PORT);
-
     // Finalize WAV header with actual data size
     update_wav_header();
     app.wav_file.close();
@@ -268,12 +240,9 @@ void ensure_initialized() {
     lv_obj_add_event_cb(app.ui.record_button, record_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.back_button, back_button_event, LV_EVENT_CLICKED, nullptr);
 
-    // Initialize ES7210 ADC via I2C (Wire already started by main sketch)
-    es7210_init();
-
-    // Initialize I2S for recording
-    i2s_rec_init();
-    i2s_stop(I2S_REC_PORT); // Keep stopped until recording starts
+    if (!recorder_audio_init()) {
+        Serial.println("[Recorder] Audio init failed");
+    }
 
     app.initialized = true;
 }
@@ -289,11 +258,38 @@ extern "C" void recorder_app_tick() {
 
     // Read audio data from I2S and write to SD
     static uint8_t buf[1024];
-    size_t bytes_read = 0;
-    esp_err_t err = i2s_read(I2S_REC_PORT, buf, sizeof(buf), &bytes_read, 0);
-    if (err == ESP_OK && bytes_read > 0) {
+    size_t bytes_read = recorder_i2s.readBytes((char *)buf, sizeof(buf));
+    if (bytes_read > 0) {
         app.wav_file.write(buf, bytes_read);
         app.recorded_bytes += bytes_read;
+
+        uint32_t now = millis();
+        if (now - app.last_audio_log_ms >= 1000) {
+            int16_t min_sample = 32767;
+            int16_t max_sample = -32768;
+            const int16_t *samples = reinterpret_cast<const int16_t *>(buf);
+            size_t sample_count = bytes_read / sizeof(int16_t);
+            for (size_t i = 0; i < sample_count; ++i) {
+                if (samples[i] < min_sample) min_sample = samples[i];
+                if (samples[i] > max_sample) max_sample = samples[i];
+            }
+            Serial.printf("[Recorder] bytes=%u min=%d max=%d first=%d %d %d %d\n",
+                          (unsigned)bytes_read,
+                          min_sample,
+                          max_sample,
+                          sample_count > 0 ? samples[0] : 0,
+                          sample_count > 1 ? samples[1] : 0,
+                          sample_count > 2 ? samples[2] : 0,
+                          sample_count > 3 ? samples[3] : 0);
+            app.last_audio_log_ms = now;
+        }
+    } else {
+        static uint32_t last_i2s_err_ms = 0;
+        uint32_t now = millis();
+        if (now - last_i2s_err_ms >= 1000) {
+            Serial.printf("[Recorder] i2s read failed err=%d\n", recorder_i2s.lastError());
+            last_i2s_err_ms = now;
+        }
     }
 
     // Update time display

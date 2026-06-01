@@ -773,6 +773,13 @@ void setup() {
     power_ready = power.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
     if (!power_ready) {
         Serial.println("PMU init failed");
+    } else {
+        // Waveshare routes the audio codec rail through AXP2101 ALDO2.
+        power.setALDO2Voltage(3300);
+        power.enableALDO2();
+        Serial.printf("Audio rail ALDO2: %s, %umV\n",
+                      power.isEnableALDO2() ? "on" : "off",
+                      power.getALDO2Voltage());
     }
 
     init_step_counter();
