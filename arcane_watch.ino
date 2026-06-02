@@ -24,6 +24,8 @@
 #include "marauder/src/marauder_app.h"
 #include "apps/src/apps_app.h"
 #include "recorder/src/recorder_app.h"
+#include "soundmachine/src/soundmachine_app.h"
+#include "i2s_audio_player.h"
 #include "step_counter_sw.h"
 
 static uint32_t screen_width;
@@ -839,6 +841,8 @@ void setup() {
     marauder_app_init();
     apps_app_init();
     recorder_app_init();
+    soundmachine_app_init();
+    audio_player_init();
     Serial.println("UI ready");
 
     if (should_sync_ntp_at_boot()) {
@@ -858,6 +862,8 @@ void loop() {
   marauder_app_tick();
   apps_app_tick();
   recorder_app_tick();
+  soundmachine_app_tick();
+  audio_player_task();
   update_step_label_in_ui();
   action_update_battery_style(nullptr);
   lv_timer_handler();
