@@ -83,7 +83,7 @@ void soundmachine_ui_create(SoundMachineUiRefs *ui) {
     // Back button at bottom
     ui->back_button = lv_btn_create(screen);
     lv_obj_set_size(ui->back_button, 120, 48);
-    lv_obj_set_pos(ui->back_button, 24, kScreenHeight - kBottomSafeInset - 48);
+    lv_obj_set_pos(ui->back_button, 145, kScreenHeight - kBottomSafeInset);
     lv_obj_set_style_radius(ui->back_button, 14, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(ui->back_button, lv_color_hex(0x1b2430), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(ui->back_button, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
