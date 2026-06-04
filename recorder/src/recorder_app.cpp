@@ -25,6 +25,7 @@ static SPIClass sd_spi(HSPI);
 static bool sd_ready = false;
 static I2SClass recorder_i2s;
 static es8311_handle_t recorder_codec = nullptr;
+static bool recorder_audio_ready = false;
 
 static bool init_sd_card() {
     if (sd_ready) return true;
@@ -58,6 +59,8 @@ struct RecorderAppState {
 RecorderAppState app;
 
 bool recorder_audio_init() {
+    if (recorder_audio_ready) return true;
+
     recorder_i2s.setPins(I2S_SCLK_PIN, I2S_LRCK_PIN, I2S_DSDIN_PIN, I2S_ASDOUT_PIN, I2S_MCLK_PIN);
     if (!recorder_i2s.begin(I2S_MODE_STD, REC_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH)) {
         Serial.printf("[Recorder] I2S begin failed, err=%d\n", recorder_i2s.lastError());
@@ -100,7 +103,15 @@ bool recorder_audio_init() {
         Serial.printf("[Recorder] ES8311 mic gain failed: %d\n", (int)err);
         return false;
     }
+    recorder_audio_ready = true;
     return true;
+}
+
+void recorder_audio_deinit() {
+    if (!recorder_audio_ready) return;
+
+    recorder_i2s.end();
+    recorder_audio_ready = false;
 }
 
 void write_wav_header(File &file, uint32_t sample_rate, uint16_t bits, uint16_t channels, uint32_t data_size) {
@@ -163,6 +174,11 @@ void start_recording() {
         return;
     }
 
+    if (!recorder_audio_init()) {
+        lv_label_set_text(app.ui.status_label, "Audio Init Error!");
+        return;
+    }
+
     ensure_recordings_dir();
     app.file_counter = find_next_file_number();
 
@@ -217,8 +233,7 @@ void back_button_event(lv_event_t *event) {
     if (app.recording) {
         stop_recording();
     }
-    // Disable mic power amplifier to save power
-    digitalWrite(PA_CTRL_PIN, LOW);
+    recorder_audio_deinit();
     app.active = false;
     if (app.prev_screen) {
         lv_indev_reset(NULL, NULL);
@@ -231,18 +246,12 @@ void back_button_event(lv_event_t *event) {
 void ensure_initialized() {
     if (app.initialized) return;
 
-    // Enable PA_CTRL to power microphone bias/amplifier circuit
-    pinMode(PA_CTRL_PIN, OUTPUT);
-    digitalWrite(PA_CTRL_PIN, HIGH);
-    delay(10);  // Allow power to stabilize before configuring ADC
+    // PA_CTRL is managed by audio_player for playback.
+    // Do not touch PA_CTRL here — recorder uses a different signal path.
 
     recorder_ui_create(&app.ui);
     lv_obj_add_event_cb(app.ui.record_button, record_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.back_button, back_button_event, LV_EVENT_CLICKED, nullptr);
-
-    if (!recorder_audio_init()) {
-        Serial.println("[Recorder] Audio init failed");
-    }
 
     app.initialized = true;
 }
@@ -303,9 +312,7 @@ extern "C" void recorder_app_tick() {
 
 extern "C" void recorder_app_open() {
     ensure_initialized();
-    // Re-enable mic power in case it was disabled on back
-    digitalWrite(PA_CTRL_PIN, HIGH);
-    delay(5);
+    // PA_CTRL is managed by audio_player (LOW = enabled); do not touch here.
     app.active = true;
     app.prev_screen = lv_scr_act();
     lv_label_set_text(app.ui.status_label, "Ready");

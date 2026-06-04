@@ -41,6 +41,7 @@ static const struct coeff_div coeff_div[] = {
     {12288000, 16000, 0x03, 0x00, 0x01, 0x01, 0x00, 0x00, 0xff, 0x04, 0x10, 0x10},
     {11289600, 44100, 0x01, 0x00, 0x01, 0x01, 0x00, 0x00, 0xff, 0x04, 0x10, 0x10},
     {12288000, 48000, 0x01, 0x00, 0x01, 0x01, 0x00, 0x00, 0xff, 0x04, 0x10, 0x10},
+    {18432000, 48000, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0xff, 0x04, 0x10, 0x10},
 };
 
 static const char *TAG = "ES8311";
@@ -135,6 +136,10 @@ static esp_err_t es8311_fmt_config(es8311_handle_t dev, es8311_resolution_t res_
     ESP_RETURN_ON_ERROR(es8311_read_reg(dev, ES8311_RESET_REG00, &reg00), TAG, "I2C error");
     reg00 &= 0xBF;
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_RESET_REG00, reg00), TAG, "I2C error");
+    ESP_RETURN_ON_ERROR(es8311_read_reg(dev, ES8311_SDPIN_REG09, &reg09), TAG, "I2C error");
+    ESP_RETURN_ON_ERROR(es8311_read_reg(dev, ES8311_SDPOUT_REG0A, &reg0a), TAG, "I2C error");
+    reg09 &= (uint8_t)~(0x1C);
+    reg0a &= (uint8_t)~(0x1C);
     ESP_RETURN_ON_ERROR(es8311_resolution_config(res_in, &reg09), TAG, "Resolution invalid");
     ESP_RETURN_ON_ERROR(es8311_resolution_config(res_out, &reg0a), TAG, "Resolution invalid");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_SDPIN_REG09, reg09), TAG, "I2C error");
@@ -155,8 +160,13 @@ esp_err_t es8311_init(es8311_handle_t dev, const es8311_clock_config_t *clk_cfg,
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_RESET_REG00, 0x1F), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_RESET_REG00, 0x00), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_RESET_REG00, 0x80), TAG, "I2C error");
+    ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_CLK_MANAGER_REG01, 0x3F), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_clock_config(dev, clk_cfg, res_out), TAG, "Clock config failed");
     ESP_RETURN_ON_ERROR(es8311_fmt_config(dev, res_in, res_out), TAG, "Format config failed");
+    uint8_t reg06 = 0;
+    ESP_RETURN_ON_ERROR(es8311_read_reg(dev, ES8311_CLK_MANAGER_REG06, &reg06), TAG, "I2C error");
+    reg06 &= (uint8_t)~BIT(5);
+    ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_CLK_MANAGER_REG06, reg06), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_SYSTEM_REG0D, 0x01), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_SYSTEM_REG0E, 0x02), TAG, "I2C error");
     ESP_RETURN_ON_ERROR(es8311_write_reg(dev, ES8311_SYSTEM_REG12, 0x00), TAG, "I2C error");

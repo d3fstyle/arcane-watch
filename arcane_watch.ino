@@ -622,6 +622,10 @@ static void enter_light_sleep_if_idle() {
         return;
     }
 
+    if (audio_player_is_playing()) {
+        return;
+    }
+
     light_sleep_pending = true;
     Serial.println("Entering light sleep");
 
