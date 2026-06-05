@@ -73,17 +73,6 @@ static uint8_t read_es8311_reg(uint8_t reg) {
     return value;
 }
 
-static void log_es8311_core_regs(const char *tag) {
-    Serial.printf("[AudioPlayer] %s ES8311 regs: R01=0x%02X R06=0x%02X R09=0x%02X R0A=0x%02X R0D=0x%02X R32=0x%02X\n",
-                  tag,
-                  read_es8311_reg(0x01),
-                  read_es8311_reg(0x06),
-                  read_es8311_reg(0x09),
-                  read_es8311_reg(0x0A),
-                  read_es8311_reg(0x0D),
-                  read_es8311_reg(0x32));
-}
-
 static void set_audio_amp_enabled(bool enabled) {
     if (enabled) {
         Serial.println("[AudioPlayer] Enabling audio amp");
@@ -184,7 +173,6 @@ static bool init_es8311_for_playback(uint32_t sample_rate, uint8_t bits_per_samp
 
     Serial.printf("[AudioPlayer] ES8311 configured: SR=%lu vol=%d ch=%u DAC=on\n",
                   (unsigned long)sample_rate, volume_set, 2u);
-    log_es8311_core_regs("Post-config");
     return true;
 }
 
@@ -211,11 +199,6 @@ static bool init_i2s_and_codec(uint32_t sample_rate, uint8_t bits_per_sample, ui
                       i2s.lastError());
         return false;
     }
-
-    Serial.printf("[AudioPlayer] I2S ready: SR=%lu bps=%u slot=%s\n",
-                  (unsigned long)sample_rate,
-                  (unsigned)bits_per_sample,
-                  get_output_name());
 
     return true;
 }
@@ -268,7 +251,6 @@ static void play_test_tone(uint32_t sample_rate, uint8_t channels, size_t durati
     }
 
     size_t written = i2s.write(buffer, buffer_size);
-    Serial.printf("[AudioPlayer] Test tone write: %u bytes\n", (unsigned)written);
     if (written != buffer_size) {
         Serial.printf("[AudioPlayer] Test tone I2S write mismatch: wrote %u of %u bytes\n",
                       (unsigned)written, (unsigned)buffer_size);
@@ -351,12 +333,6 @@ static bool play_mp3_from_buffer(uint8_t *src, size_t src_len) {
                 written = i2s.write((uint8_t *)outBuf, dataSize);
             }
 
-            static bool loggedWriteSize = false;
-            if (!loggedWriteSize) {
-                Serial.printf("[AudioPlayer] First audio write: %u bytes\n", (unsigned)written);
-                loggedWriteSize = true;
-            }
-
             if (written != dataSize) {
                 Serial.printf("[AudioPlayer] I2S write mismatch: wrote %u of %u bytes\n",
                               (unsigned)written, (unsigned)dataSize);
@@ -402,9 +378,6 @@ extern "C" void audio_player_init() {
 #endif
     Serial.printf("[AudioPlayer] Pinout: SCLK=%d, LRCK=%d, SDOUT=%d, MCLK=%d\n",
                   I2S_SCLK_PIN, I2S_LRCK_PIN, I2S_ASDOUT_PIN, I2S_MCLK_PIN);
-    Serial.printf("[AudioPlayer] PA control: pin=%d active=%s\n",
-                  PA_CTRL_PIN,
-                  PA_ACTIVE_LEVEL == HIGH ? "HIGH" : "LOW");
     Serial.println("[AudioPlayer] Init complete");
 }
 
