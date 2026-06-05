@@ -74,11 +74,14 @@ bool AudioEs8311::begin(int32_t sda, int32_t scl, uint32_t frequency) {
     ok &= (wire_->endTransmission() == 0);
     if (!ok) return false;
 
+    // Reset chip
     ok &= writeReg(0x00, 0x1F);
     delay(20);
     ok &= writeReg(0x00, 0x00);
     ok &= writeReg(0x00, 0x80);
-    ok &= writeReg(0x01, 0x3F);
+    
+    // Enable DAC power (bits 0-1: DAC_L and DAC_R power up)
+    ok &= writeReg(0x01, 0x00);
 
     uint8_t reg = readReg(0x06);
     reg &= ~BIT(5);
@@ -87,12 +90,20 @@ bool AudioEs8311::begin(int32_t sda, int32_t scl, uint32_t frequency) {
     ok &= setSampleRate(44100);
     ok &= setBitsPerSample(16);
 
-    ok &= writeReg(0x0D, 0x01);
+    // Enable LDAC and RDAC
+    ok &= writeReg(0x0D, 0x03);
     ok &= writeReg(0x0E, 0x02);
     ok &= writeReg(0x12, 0x00);
     ok &= writeReg(0x13, 0x10);
     ok &= writeReg(0x1C, 0x6A);
     ok &= writeReg(0x37, 0x08);
+    
+    // Unmute output
+    ok &= writeReg(0x11, 0x7C);
+    
+    // Set initial volume
+    ok &= setVolume(60);
+    
     return ok;
 }
 
@@ -100,6 +111,33 @@ bool AudioEs8311::setVolume(uint8_t volume) {
     if (volume > 100) volume = 100;
     uint8_t reg32 = volume == 0 ? 0 : static_cast<uint8_t>((volume * 256 / 100) - 1);
     return writeReg(0x32, reg32);
+}
+
+bool AudioEs8311::setDacPower(bool enabled) {
+    // Register 0x01: DAC power control
+    // Bit 0: DAC_L power down (0 = power up, 1 = power down)
+    // Bit 1: DAC_R power down (0 = power up, 1 = power down)
+    uint8_t val = enabled ? 0x00 : 0x03;
+    return writeReg(0x01, val);
+}
+
+bool AudioEs8311::setChannels(uint8_t channels) {
+    if (channels != 1 && channels != 2) return false;
+    // Register 0x0D: DAC control
+    // Bit 0: LDAC enable
+    // Bit 1: RDAC enable
+    uint8_t val = 0x00;
+    if (channels >= 1) val |= 0x01;  // Enable LDAC
+    if (channels >= 2) val |= 0x02;  // Enable RDAC
+    return writeReg(0x0D, val);
+}
+
+bool AudioEs8311::setLdacRdac(bool enabled) {
+    // Register 0x0D: DAC control
+    // Bit 0: LDAC enable
+    // Bit 1: RDAC enable
+    uint8_t val = enabled ? 0x03 : 0x00;
+    return writeReg(0x0D, val);
 }
 
 bool AudioEs8311::setSampleRate(uint32_t sample_rate) {
@@ -111,6 +149,7 @@ bool AudioEs8311::setSampleRate(uint32_t sample_rate) {
 
     const CoeffDiv &selected = kCoeffDiv[coeff];
     uint8_t reg = readReg(0x02);
+    reg &= 0x03;  // Clear upper bits before setting
     reg |= (selected.pre_div - 1) << 5;
     reg |= selected.pre_multi << 3;
     bool ok = writeReg(0x02, reg);

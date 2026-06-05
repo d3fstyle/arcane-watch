@@ -40,9 +40,63 @@ struct SoundMachineAppState {
     bool active = false;
     lv_obj_t *prev_screen = nullptr;
     char sound_files[16][64];  // maps button index to sound file name
+    uint32_t last_play_time = 0;
+    static constexpr uint32_t DEBOUNCE_MS = 150;
 };
 
 SoundMachineAppState app;
+
+constexpr int kTestButtonStart = 8;
+constexpr int kTestButtonEnd = 15;
+
+void play_audio_test_for_button(int button_idx) {
+    static constexpr const char *kTestMp3Path = "/soundmachine/sounds/whistle.mp3";
+
+    switch (button_idx) {
+        case 8:
+            Serial.println("[AudioTest] Tone 1s slot=BOTH");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_BOTH);
+            audio_player_play_test_tone_ms(1000);
+            break;
+        case 9:
+            Serial.println("[AudioTest] Tone 1s slot=LEFT");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_LEFT);
+            audio_player_play_test_tone_ms(1000);
+            break;
+        case 10:
+            Serial.println("[AudioTest] Tone 1s slot=RIGHT");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_RIGHT);
+            audio_player_play_test_tone_ms(1000);
+            break;
+        case 11:
+            Serial.println("[AudioTest] MP3 whistle slot=BOTH");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_BOTH);
+            audio_player_play_file(kTestMp3Path);
+            break;
+        case 12:
+            Serial.println("[AudioTest] MP3 whistle slot=LEFT");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_LEFT);
+            audio_player_play_file(kTestMp3Path);
+            break;
+        case 13:
+            Serial.println("[AudioTest] MP3 whistle slot=RIGHT");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_RIGHT);
+            audio_player_play_file(kTestMp3Path);
+            break;
+        case 14:
+            Serial.println("[AudioTest] Tone 2s slot=BOTH");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_BOTH);
+            audio_player_play_test_tone_ms(2000);
+            break;
+        case 15:
+            Serial.println("[AudioTest] Tone 2s slot=LEFT");
+            audio_player_set_output(AUDIO_PLAYER_OUTPUT_LEFT);
+            audio_player_play_test_tone_ms(2000);
+            break;
+        default:
+            break;
+    }
+}
 
 void trim(char *str) {
     // Trim leading whitespace
@@ -93,6 +147,19 @@ void load_sound_config() {
 
 void play_sound_for_button(int button_idx) {
     if (button_idx < 0 || button_idx >= 16) return;
+
+    uint32_t now = millis();
+    if (now - app.last_play_time < app.DEBOUNCE_MS) {
+        Serial.printf("[SoundMachine] Debounce: ignoring button %d (too soon)\n", button_idx);
+        return;
+    }
+    app.last_play_time = now;
+
+    if (button_idx >= kTestButtonStart && button_idx <= kTestButtonEnd) {
+        play_audio_test_for_button(button_idx);
+        return;
+    }
+
     if (app.sound_files[button_idx][0] == '\0') return;
 
     char path[128];

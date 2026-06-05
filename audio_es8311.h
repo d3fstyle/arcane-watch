@@ -28,6 +28,9 @@ class AudioEs8311 {
     bool setVolume(uint8_t volume);
     bool setSampleRate(uint32_t sample_rate);
     bool setBitsPerSample(uint8_t bits_per_sample);
+    bool setChannels(uint8_t channels);
+    bool setDacPower(bool enabled);
+    bool setLdacRdac(bool enabled);
     uint32_t getCurrentSampleRate() const { return current_sample_rate_; }
 
   private:
