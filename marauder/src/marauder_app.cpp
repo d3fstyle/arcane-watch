@@ -97,9 +97,11 @@ struct MarauderAppState {
     WiFiScanState wifi_scan_state = WiFiScanState::idle;
     uint32_t wifi_last_chan_hop_ms = 0;
     uint32_t wifi_last_render_ms = 0;
+    uint32_t ble_last_render_ms = 0;
     // Minimum ms between full list rebuilds — keeps scroll position stable.
     // 1500 ms is fast enough to feel live, slow enough not to kill scrolling.
     static constexpr uint32_t kWifiRenderIntervalMs = 1500;
+    static constexpr uint32_t kBleRenderIntervalMs = 500;
     BleScanState ble_scan_state = BleScanState::idle;
     BleScanEntry ble_entries[kMaxVisibleBleDevices];
     size_t ble_entry_count = 0;
@@ -862,6 +864,7 @@ void start_ble_attack(BleScanMode mode) {
     app.ble_spam_nimble_up = false;
     attack_packet_count = 0;
     app.scan_start_ms = millis();
+    app.ble_last_render_ms = 0;
     show_bluetooth_results();
     clear_results();
     add_result_header(ble_mode_title(mode));
@@ -1153,6 +1156,7 @@ void start_ble_scan(BleScanMode mode) {
     add_result_row(ble_mode_hint(mode));
     add_result_row("Scanning...");
     reset_ble_entries();
+    app.ble_last_render_ms = 0;
 
     NimBLEDevice::setScanFilterMode(CONFIG_BTDM_SCAN_DUPL_TYPE_DEVICE);
     NimBLEDevice::setScanDuplicateCacheSize(200);
@@ -1217,6 +1221,17 @@ void finish_ble_scan() {
     if (app.ble_scan_state != BleScanState::running) {
         return;
     }
+
+    uint32_t now = millis();
+    if (now - app.ble_last_render_ms < app.kBleRenderIntervalMs) {
+        return;
+    }
+
+    if (results_list_is_active()) {
+        return;
+    }
+
+    app.ble_last_render_ms = now;
 
     clear_results();
     add_result_header(ble_mode_title(app.ble_mode));
@@ -1572,12 +1587,36 @@ extern "C" void marauder_app_tick() {
 }
 
 extern "C" void marauder_app_open() {
+    Serial.println("[MARAUDER] marauder_app_open() start");
+
+    // Force-stop any lingering scan so marauder_app_tick() does not block
+    if (app.wifi_scan_state == WiFiScanState::running) {
+        Serial.println("[MARAUDER] Stopping stale WiFi scan");
+        stop_wifi_scan();
+    }
+    if (app.ble_scan_state == BleScanState::running) {
+        Serial.println("[MARAUDER] Stopping stale BLE scan/attack");
+        if (is_ble_attack(app.ble_mode)) {
+            stop_ble_attack();
+        } else {
+            stop_ble_scan();
+        }
+    }
+    // Mark inactive briefly so tick() does not run during UI setup
+    app.active = false;
+
     ensure_initialized();
-    app.active = true;
+
     app.prev_screen = lv_scr_act();
+    app.active = true;
     show_main_menu();
-    lv_indev_reset(NULL, NULL);
+
+    // The main menu rebuilds the results list. Do that before making the
+    // Marauder screen active so LVGL is not tracking soon-to-be-deleted
+    // widgets during the screen transition.
     lv_scr_load_anim(app.ui.screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+
+    Serial.println("[MARAUDER] marauder_app_open() done");
 }
 
 extern "C" bool marauder_app_is_active() {

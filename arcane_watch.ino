@@ -185,21 +185,24 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
     LV_UNUSED(indev);
 
     static lv_point_t last_point = {0, 0};
-    static uint32_t last_touch_ms = 0;
     static bool touching = false;
 
     if (touch->IIC_Interrupt_Flag) {
         touch->IIC_Interrupt_Flag = false;
+    }
 
+    int fingers = static_cast<int>(touch->IIC_Read_Device_Value(
+        Arduino_IIC_Touch::Value_Information::TOUCH_FINGER_NUMBER));
+
+    if (fingers > 0) {
         last_point.x = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
         last_point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
-        last_touch_ms = millis();
+
+        if (!touching) {
+            mark_user_activity();
+        }
         touching = true;
-        mark_user_activity();
-    } else if (touching && millis() - last_touch_ms > 30) {
-        // The FT3168 fires an interrupt on every state change (move and lift).
-        // If no interrupt has arrived for 30ms, the finger has been gone for at
-        // least one interrupt cycle — release cleanly without ghost-press freezes.
+    } else {
         touching = false;
     }
 

@@ -255,7 +255,7 @@ void create_screen_settings() {
             objects.settings_ntp_button = obj;
             lv_obj_set_pos(obj, 47, 294);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_sync_ntp, LV_EVENT_PRESSED, (void *)0);
+            lv_obj_add_event_cb(obj, action_sync_ntp, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -283,7 +283,7 @@ void create_screen_settings() {
             objects.settings_sleep_button = obj;
             lv_obj_set_pos(obj, 46, 381);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_go_to_deep_sleep, LV_EVENT_PRESSED, (void *)0);
+            lv_obj_add_event_cb(obj, action_go_to_deep_sleep, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -311,7 +311,7 @@ void create_screen_settings() {
             objects.marauder_button = obj;
             lv_obj_set_pos(obj, 47, 35);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_load_marauder, LV_EVENT_PRESSED, (void *)0);
+            lv_obj_add_event_cb(obj, action_load_marauder, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -339,7 +339,7 @@ void create_screen_settings() {
             objects.games_button = obj;
             lv_obj_set_pos(obj, 47, 121);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_load_games, LV_EVENT_PRESSED, (void *)0);
+            lv_obj_add_event_cb(obj, action_load_games, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -367,7 +367,7 @@ void create_screen_settings() {
             objects.apps_button = obj;
             lv_obj_set_pos(obj, 46, 207);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_load_apps, LV_EVENT_PRESSED, (void *)0);
+            lv_obj_add_event_cb(obj, action_load_apps, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);

@@ -2,6 +2,7 @@
 #include "ui/screens.h"
 #include "ui/styles.h"
 #include "ui_bindings.h"
+#include <Arduino.h>
 #include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
 #include "apps/src/apps_app.h"
@@ -15,6 +16,7 @@ extern "C" bool is_watch_brightness_at_min();
 
 static constexpr int kWatchBrightnessStep = 32;
 static constexpr int kWatchBrightnessDragThreshold = 24;
+static bool marauder_open_pending = false;
 
 static void bind_watch_brightness_drag(lv_obj_t *obj) {
     if (!obj) {
@@ -132,6 +134,12 @@ extern "C" void bind_manual_ui_events() {
     bind_swipe_navigation(objects.date_value);
     bind_swipe_navigation(objects.battery_level);
     bind_swipe_navigation(objects.watch_time);
+    bind_swipe_navigation(objects.steps_label);
+    bind_swipe_navigation(objects.steps_icon);
+    bind_swipe_navigation(objects.connected);
+    bind_swipe_navigation(objects.battery_30);
+    bind_swipe_navigation(objects.battery_66);
+    bind_swipe_navigation(objects.battery_100);
 
     bind_watch_brightness_drag(objects.watch);
     bind_watch_brightness_drag(objects.watch_container);
@@ -139,12 +147,38 @@ extern "C" void bind_manual_ui_events() {
     bind_watch_brightness_drag(objects.date_value);
     bind_watch_brightness_drag(objects.battery_level);
     bind_watch_brightness_drag(objects.watch_time);
+    bind_watch_brightness_drag(objects.steps_label);
+    bind_watch_brightness_drag(objects.steps_icon);
+    bind_watch_brightness_drag(objects.connected);
+    bind_watch_brightness_drag(objects.battery_30);
+    bind_watch_brightness_drag(objects.battery_66);
+    bind_watch_brightness_drag(objects.battery_100);
+
+    lv_obj_add_flag(objects.background, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.date_value, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_level, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.watch_time, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.steps_label, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.steps_icon, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.connected, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_30, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_66, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_100, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     // Settings screen — swipe navigation only, no brightness drag
     bind_swipe_navigation(objects.settings);
     bind_swipe_navigation(objects.bg_settings);
     bind_swipe_navigation(objects.settings_ntp_button);
     bind_swipe_navigation(objects.settings_sleep_button);
+    bind_swipe_navigation(objects.marauder_button);
+    bind_swipe_navigation(objects.games_button);
+    bind_swipe_navigation(objects.apps_button);
+
+    lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.settings_sleep_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.apps_button, LV_OBJ_FLAG_EVENT_BUBBLE);
 }
 
 extern "C" void action_go_to_deep_sleep(lv_event_t *e) {
@@ -159,7 +193,20 @@ extern "C" void action_sync_ntp(lv_event_t *e) {
 
 extern "C" void action_load_marauder(lv_event_t *e) {
     LV_UNUSED(e);
+    if (marauder_open_pending) {
+        Serial.println("[UI] load marauder skipped: already pending");
+        return;
+    }
+    if (marauder_app_is_active()) {
+        Serial.println("[UI] load marauder skipped: already active");
+        return;
+    }
+
+    Serial.println("[UI] load marauder start");
+    marauder_open_pending = true;
+    lv_indev_reset(NULL, NULL);
     marauder_app_open();
+    marauder_open_pending = false;
 }
 
 extern "C" void action_load_games(lv_event_t *e) {
