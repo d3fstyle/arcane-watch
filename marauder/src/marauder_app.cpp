@@ -294,20 +294,21 @@ void clear_results() {
     lv_obj_clean(app.ui.results_list);
 }
 
-void style_list_item(lv_obj_t *item, lv_color_t color) {
-    lv_obj_set_style_text_color(item, color, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(item, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-}
-
 void add_result_header(const char *text) {
-    lv_obj_t *header = lv_list_add_text(app.ui.results_list, text);
-    style_list_item(header, lv_color_hex(0xf6a210));
+    lv_obj_t *header = lv_label_create(app.ui.results_list);
+    lv_label_set_text(header, text);
+    lv_obj_set_style_text_color(header, lv_color_hex(0xf6a210), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_width(header, LV_PCT(100));
     lv_obj_add_flag(header, LV_OBJ_FLAG_EVENT_BUBBLE);
 }
 
 void add_result_row(const char *text) {
-    lv_obj_t *label = lv_list_add_text(app.ui.results_list, text);
-    style_list_item(label, lv_color_hex(0xc7d1db));
+    lv_obj_t *label = lv_label_create(app.ui.results_list);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xc7d1db), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_width(label, LV_PCT(100));
     lv_obj_add_flag(label, LV_OBJ_FLAG_EVENT_BUBBLE);
 }
 
@@ -1350,10 +1351,7 @@ void back_button_event(lv_event_t *event) {
 
     app.active = false;
     if (app.prev_screen) {
-        // Reset indev tracked-object state so gestures/taps are not routed to
-        // stale widgets on the now-inactive marauder screen after returning.
-        lv_indev_reset(NULL, NULL);
-        lv_scr_load_anim(app.prev_screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+        lv_scr_load(app.prev_screen);
     } else {
         loadScreen(SCREEN_ID_SETTINGS);
     }
@@ -1587,36 +1585,10 @@ extern "C" void marauder_app_tick() {
 }
 
 extern "C" void marauder_app_open() {
-    Serial.println("[MARAUDER] marauder_app_open() start");
-
-    // Force-stop any lingering scan so marauder_app_tick() does not block
-    if (app.wifi_scan_state == WiFiScanState::running) {
-        Serial.println("[MARAUDER] Stopping stale WiFi scan");
-        stop_wifi_scan();
-    }
-    if (app.ble_scan_state == BleScanState::running) {
-        Serial.println("[MARAUDER] Stopping stale BLE scan/attack");
-        if (is_ble_attack(app.ble_mode)) {
-            stop_ble_attack();
-        } else {
-            stop_ble_scan();
-        }
-    }
-    // Mark inactive briefly so tick() does not run during UI setup
-    app.active = false;
-
-    ensure_initialized();
-
-    app.prev_screen = lv_scr_act();
     app.active = true;
+    app.prev_screen = lv_scr_act();
     show_main_menu();
-
-    // The main menu rebuilds the results list. Do that before making the
-    // Marauder screen active so LVGL is not tracking soon-to-be-deleted
-    // widgets during the screen transition.
-    lv_scr_load_anim(app.ui.screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
-
-    Serial.println("[MARAUDER] marauder_app_open() done");
+    lv_scr_load(app.ui.screen);
 }
 
 extern "C" bool marauder_app_is_active() {

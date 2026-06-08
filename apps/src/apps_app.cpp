@@ -31,8 +31,7 @@ void back_button_event(lv_event_t *event) {
     LV_UNUSED(event);
     app.active = false;
     if (app.prev_screen) {
-        lv_indev_reset(NULL, NULL);
-        lv_scr_load_anim(app.prev_screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+        lv_scr_load(app.prev_screen);
     } else {
         loadScreen(SCREEN_ID_SETTINGS);
     }
@@ -69,8 +68,7 @@ extern "C" void apps_app_open() {
     ensure_initialized();
     app.active = true;
     app.prev_screen = lv_scr_act();
-    lv_indev_reset(NULL, NULL);
-    lv_scr_load_anim(app.ui.screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+    lv_scr_load(app.ui.screen);
 }
 
 extern "C" bool apps_app_is_active() {

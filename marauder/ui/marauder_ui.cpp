@@ -33,6 +33,14 @@ lv_obj_t *create_action_button(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, con
     return button;
 }
 
+static lv_obj_t *add_static_text(lv_obj_t *parent, const char *text, uint32_t color_hex) {
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(color_hex), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_width(label, LV_PCT(100));
+    return label;
+}
+
 } // namespace
 
 void marauder_ui_create(MarauderUiRefs *ui) {
@@ -187,7 +195,7 @@ void marauder_ui_create(MarauderUiRefs *ui) {
     lv_obj_set_style_text_color(ui->ble_stop_label, lv_color_hex(0xe05050), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_add_flag(ui->ble_stop_button, LV_OBJ_FLAG_HIDDEN);
 
-    ui->results_list = lv_list_create(screen);
+    ui->results_list = lv_obj_create(screen);
     lv_obj_set_pos(ui->results_list, 24, kResultsListY);
     lv_obj_set_size(ui->results_list, 362, kResultsListH);
     lv_obj_set_style_radius(ui->results_list, 16, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -195,16 +203,12 @@ void marauder_ui_create(MarauderUiRefs *ui) {
     lv_obj_set_style_bg_opa(ui->results_list, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_color(ui->results_list, lv_color_hex(MARAUDER_COLOR_BORDER), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_width(ui->results_list, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_row(ui->results_list, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_flex_flow(ui->results_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_all(ui->results_list, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_scrollbar_mode(ui->results_list, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_scroll_dir(ui->results_list, LV_DIR_VER);
-    // Prevent the list from stealing input focus — keeps the Back button always
-    // responsive even after the user scrolls or taps inside the results list.
     lv_obj_clear_flag(ui->results_list, LV_OBJ_FLAG_CLICK_FOCUSABLE);
 
-    lv_obj_t *placeholder = lv_list_add_text(ui->results_list, "Tools");
-    lv_obj_set_style_text_color(placeholder, lv_color_hex(MARAUDER_COLOR_ACCENT), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_t *hint = lv_list_add_text(ui->results_list, "Press Bluetooth to run Marauder BT_SCAN_ALL");
-    lv_obj_set_style_text_color(hint, lv_color_hex(MARAUDER_COLOR_TEXT_SECONDARY), LV_PART_MAIN | LV_STATE_DEFAULT);
+    add_static_text(ui->results_list, "Tools", MARAUDER_COLOR_ACCENT);
+    add_static_text(ui->results_list, "Press Bluetooth to run Marauder BT_SCAN_ALL", MARAUDER_COLOR_TEXT_SECONDARY);
 }

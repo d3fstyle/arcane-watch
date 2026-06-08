@@ -9,6 +9,7 @@
 #include <esp_sleep.h>
 #include <esp_sntp.h>
 #include <lvgl.h>
+#include <indev/lv_indev_private.h>
 #include <Arduino_GFX_Library.h>
 #include <Arduino_DriveBus_Library.h>
 #include <esp_heap_caps.h>
@@ -186,6 +187,7 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
 
     static lv_point_t last_point = {0, 0};
     static bool touching = false;
+    static uint8_t release_count = 0;
 
     if (touch->IIC_Interrupt_Flag) {
         touch->IIC_Interrupt_Flag = false;
@@ -197,12 +199,19 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
     if (fingers > 0) {
         last_point.x = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_X);
         last_point.y = touch->IIC_Read_Device_Value(Arduino_IIC_Touch::Value_Information::TOUCH_COORDINATE_Y);
-
+        release_count = 0;
         if (!touching) {
             mark_user_activity();
         }
         touching = true;
+    } else if (touching) {
+        release_count++;
+        if (release_count >= 3) {
+            touching = false;
+            release_count = 0;
+        }
     } else {
+        release_count = 0;
         touching = false;
     }
 
@@ -841,6 +850,8 @@ void setup() {
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_touch);
+    indev->gesture_limit = 20;
+    indev->gesture_min_velocity = 0;
 
     ui_init();
     bind_manual_ui_events();

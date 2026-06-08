@@ -236,8 +236,7 @@ void back_button_event(lv_event_t *event) {
     recorder_audio_deinit();
     app.active = false;
     if (app.prev_screen) {
-        lv_indev_reset(NULL, NULL);
-        lv_scr_load_anim(app.prev_screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+        lv_scr_load(app.prev_screen);
     } else {
         loadScreen(SCREEN_ID_SETTINGS);
     }
@@ -318,8 +317,7 @@ extern "C" void recorder_app_open() {
     lv_label_set_text(app.ui.status_label, "Ready");
     lv_label_set_text(app.ui.time_label, "00:00");
     lv_label_set_text(app.ui.record_label, "Record");
-    lv_indev_reset(NULL, NULL);
-    lv_scr_load_anim(app.ui.screen, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
+    lv_scr_load(app.ui.screen);
 }
 
 extern "C" bool recorder_app_is_active() {
