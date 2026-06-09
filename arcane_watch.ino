@@ -205,10 +205,11 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
         }
         touching = true;
     } else if (touching) {
-        release_count++;
-        if (release_count >= 3) {
+        if (release_count >= 1) {
             touching = false;
             release_count = 0;
+        } else {
+            release_count++;
         }
     } else {
         release_count = 0;
@@ -850,8 +851,8 @@ void setup() {
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_touch);
-    indev->gesture_limit = 20;
-    indev->gesture_min_velocity = 0;
+    indev->gesture_limit = 8;
+    indev->gesture_min_velocity = 1;
 
     ui_init();
     bind_manual_ui_events();

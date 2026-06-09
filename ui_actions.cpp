@@ -57,23 +57,40 @@ extern "C" void bind_manual_ui_events() {
 
     // Event bubble flags so gestures on children reach the screen-level handler
     lv_obj_add_flag(objects.watch_container, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.watch_container, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.background, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.background, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.date_value, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.date_value, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.battery_level, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_level, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.watch_time, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.watch_time, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.steps_label, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.steps_label, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.steps_icon, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.steps_icon, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.connected, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.connected, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.battery_30, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_30, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.battery_66, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_66, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.battery_100, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.battery_100, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
     lv_obj_add_flag(objects.bg_settings, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.bg_settings, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.settings_sleep_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.settings_sleep_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.apps_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.apps_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
 }
 
 extern "C" void action_go_to_deep_sleep(lv_event_t *e) {
