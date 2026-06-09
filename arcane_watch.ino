@@ -33,6 +33,7 @@ static uint32_t screen_width;
 static uint32_t screen_height;
 static uint32_t draw_buffer_pixels;
 static lv_display_t *display = nullptr;
+static lv_indev_t *indev = nullptr;
 static lv_color_t *draw_buffer = nullptr;
 static XPowersPMU power;
 static bool power_ready = false;
@@ -41,6 +42,7 @@ static bool rtc_ready = false;
 static uint32_t last_rtc_sync_ms = 0;
 static uint32_t last_user_activity_ms = 0;
 static bool light_sleep_pending = false;
+static bool touch_state_needs_reset = false;
 static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 
 enum class TimeSyncState {
@@ -188,6 +190,14 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
     static lv_point_t last_point = {0, 0};
     static bool touching = false;
     static uint8_t release_count = 0;
+
+    if (touch_state_needs_reset) {
+        last_point.x = 0;
+        last_point.y = 0;
+        touching = false;
+        release_count = 0;
+        touch_state_needs_reset = false;
+    }
 
     if (touch->IIC_Interrupt_Flag) {
         touch->IIC_Interrupt_Flag = false;
@@ -616,6 +626,10 @@ static void suspend_display_for_sleep() {
     gfx->displayOff();
 }
 
+static void reset_touch_state() {
+    touch_state_needs_reset = true;
+}
+
 static void resume_display_after_sleep() {
     gfx->displayOn();
     gfx->fillScreen(RGB565_BLACK);
@@ -625,9 +639,32 @@ static void resume_display_after_sleep() {
         lv_refr_now(display);
     }
 
+    // Re-initialise the touch controller: light sleep can reset the I2C
+    // peripheral and leave the FT3168 in an unknown state.
+    reset_touch_controller();
+    touch->begin();
+    touch->IIC_Write_Device_State(
+        Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
+        Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+    touch->IIC_Interrupt_Flag = false;
+    reset_touch_state();
+
     // Re-initialise the IMU: light sleep can reset the I2C peripheral and
     // leave the pedometer engine in an unknown state.
     init_step_counter();
+
+    // Reset LVGL indev internal state so stale gesture/press flags
+    // don't block new interactions after wake.
+    if (indev) {
+        indev->pointer.pressed = 0;
+        indev->pointer.gesture_sent = 0;
+        indev->pointer.gesture_sum.x = 0;
+        indev->pointer.gesture_sum.y = 0;
+        indev->pointer.act_obj = nullptr;
+        indev->pointer.last_obj = nullptr;
+        indev->pointer.scroll_obj = nullptr;
+        indev->pointer.gesture_dir = LV_DIR_NONE;
+    }
 }
 
 static void enter_light_sleep_if_idle() {
@@ -651,7 +688,6 @@ static void enter_light_sleep_if_idle() {
     esp_light_sleep_start();
 
     resume_display_after_sleep();
-    touch->IIC_Interrupt_Flag = false;
     Serial.printf("Woke from light sleep, cause=%d\n", esp_sleep_get_wakeup_cause());
     mark_user_activity();
 }
@@ -848,7 +884,7 @@ void setup() {
         LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_add_event_cb(display, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
 
-    lv_indev_t *indev = lv_indev_create();
+    indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_touch);
     indev->gesture_limit = 8;

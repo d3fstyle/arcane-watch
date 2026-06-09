@@ -15,6 +15,13 @@ extern "C" bool is_watch_brightness_at_min();
 
 static constexpr int kWatchBrightnessStep = 32;
 
+static void load_screen_settings_async(void *) {
+    loadScreen(SCREEN_ID_SETTINGS);
+}
+static void load_screen_watch_async(void *) {
+    loadScreen(SCREEN_ID_WATCH);
+}
+
 // No-op stub required by EEZ-generated screens.c which registers
 // action_change_screen on watch_container. Our gesture handler is
 // registered on objects.watch via bind_manual_ui_events().
@@ -29,7 +36,7 @@ static void action_handle_watch_gesture(lv_event_t *e) {
     lv_dir_t dir = lv_indev_get_gesture_dir(input);
 
     if (dir == LV_DIR_LEFT) {
-        loadScreen(SCREEN_ID_SETTINGS);
+        lv_async_call(load_screen_settings_async, NULL);
     } else if (dir == LV_DIR_TOP) {
         if (!is_watch_brightness_at_max()) {
             adjust_watch_brightness(kWatchBrightnessStep);
@@ -47,7 +54,7 @@ static void action_handle_settings_gesture(lv_event_t *e) {
 
     lv_dir_t dir = lv_indev_get_gesture_dir(input);
     if (dir == LV_DIR_RIGHT) {
-        loadScreen(SCREEN_ID_WATCH);
+        lv_async_call(load_screen_watch_async, NULL);
     }
 }
 
