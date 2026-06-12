@@ -6,6 +6,7 @@
 #include "games/src/games_app.h"
 #include "marauder/src/marauder_app.h"
 #include "apps/src/apps_app.h"
+#include "ble_host.h"
 
 extern "C" void enter_deep_sleep();
 extern "C" void sync_ntp_now();
@@ -98,6 +99,10 @@ extern "C" void bind_manual_ui_events() {
     lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.apps_button, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.apps_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
+
+    // Override EEZ-generated handler: apps_button opens app launcher, not NTP sync
+    lv_obj_remove_event_cb(objects.apps_button, action_sync_ntp);
+    lv_obj_add_event_cb(objects.apps_button, action_load_apps, LV_EVENT_CLICKED, NULL);
 }
 
 extern "C" void action_go_to_deep_sleep(lv_event_t *e) {
@@ -123,6 +128,11 @@ extern "C" void action_load_games(lv_event_t *e) {
 extern "C" void action_load_apps(lv_event_t *e) {
     LV_UNUSED(e);
     apps_app_open();
+}
+
+extern "C" void action_set_ble_on(lv_event_t *e) {
+    LV_UNUSED(e);
+    set_ble_on(true);
 }
 
 extern "C" void action_update_battery_style(lv_event_t *e) {

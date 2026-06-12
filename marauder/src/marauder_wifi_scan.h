@@ -11,7 +11,7 @@
 #include <vector>
 
 #ifdef HAS_BT
-  #include <NimBLEDevice.h>
+  #include "NimBLEDevice.h"
 #endif
 
 #ifdef HAS_IDF_3

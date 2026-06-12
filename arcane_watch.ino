@@ -28,6 +28,7 @@
 #include "soundmachine/src/soundmachine_app.h"
 #include "i2s_audio_player.h"
 #include "step_counter_sw.h"
+#include "ble_host.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -370,6 +371,19 @@ static void sync_rtc_from_system_time(bool force) {
     rtc.setDateTime(RTC_DateTime(utc_time));
 }
 
+extern "C" void ble_set_time_from_epoch(time_t epoch) {
+    if (epoch > 946684800) {
+        timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
+        settimeofday(&tv, nullptr);
+        if (rtc_ready) {
+            time_t now = time(nullptr);
+            tm utc_time = {};
+            gmtime_r(&now, &utc_time);
+            rtc.setDateTime(RTC_DateTime(utc_time));
+        }
+    }
+}
+
 static void finish_time_sync() {
     WiFi.disconnect(true, true);
     WiFi.mode(WIFI_OFF);
@@ -676,6 +690,10 @@ static void enter_light_sleep_if_idle() {
         return;
     }
 
+    if (ble_host_is_connected()) {
+        return;
+    }
+
     light_sleep_pending = true;
     Serial.println("Entering light sleep");
 
@@ -741,6 +759,10 @@ extern "C" bool get_var__is_connected_() {
 
 extern "C" bool get_var__no_connection_() {
     return get_var__is_connected_();
+}
+
+extern "C" bool get_var__no_host_connected_() {
+    return !ble_host_is_connected();
 }
 
 extern "C" bool get_var__battery_percent____20() {
@@ -898,6 +920,7 @@ void setup() {
     recorder_app_init();
     soundmachine_app_init();
     audio_player_init();
+    ble_host_init();
     Serial.println("UI ready");
 
     if (should_sync_ntp_at_boot()) {
@@ -915,6 +938,7 @@ void loop() {
   ui_tick();
   games_app_tick();
   marauder_app_tick();
+  ble_host_tick();
   apps_app_tick();
   recorder_app_tick();
   soundmachine_app_tick();

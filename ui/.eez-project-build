@@ -19,6 +19,7 @@
     "ui_image_bg_settings.c",
     "ui_image_button.c",
     "ui_image_connected.c",
+    "ui_image_linked.c",
     "ui_image_steps_icon.c",
     "vars.h"
   ]

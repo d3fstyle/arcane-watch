@@ -10,7 +10,10 @@ static inline void ui_remove_flag_cpp_compat(lv_obj_t *obj, int flags) {
 #endif
 
 extern "C" {
+// Neutralise animated screen transition so loadScreen() is instant
+#define lv_scr_load_anim(screen, anim, time, delay, auto_del) lv_scr_load(screen)
 #include "ui/ui.c"
+#undef lv_scr_load_anim
 #include "ui/screens.c"
 #include "ui/styles.c"
 #include "ui/images.c"

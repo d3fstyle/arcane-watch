@@ -1,12 +1,6 @@
 #pragma once
 
-#include <BLEAdvertising.h>
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
 
-using NimBLEAdvertising = BLEAdvertising;
-using NimBLEAdvertisementData = BLEAdvertisementData;
-using NimBLEAdvertisedDevice = BLEAdvertisedDevice;
-using NimBLEAdvertisedDeviceCallbacks = BLEAdvertisedDeviceCallbacks;
-using NimBLEDevice = BLEDevice;
-using NimBLEScan = BLEScan;
-using BLEAddress = BLEAddress;
+// Compatibility alias: marauder code uses BLEAddress (from the original shim)
+using BLEAddress = NimBLEAddress;

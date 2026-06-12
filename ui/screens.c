@@ -56,6 +56,34 @@ void create_screen_watch() {
                     lv_image_set_src(obj, &img_bg);
                 }
                 {
+                    // activate_ble
+                    lv_obj_t *obj = lv_button_create(parent_obj);
+                    objects.activate_ble = obj;
+                    lv_obj_set_pos(obj, 56, 66);
+                    lv_obj_set_size(obj, 96, 98);
+                    lv_obj_add_event_cb(obj, action_set_ble_on, LV_EVENT_PRESSED, (void *)0);
+                    lv_obj_set_style_bg_opa(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            lv_obj_set_pos(obj, 0, 0);
+                            lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                            lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+                            lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text_static(obj, "Button");
+                        }
+                    }
+                }
+                {
+                    // linked
+                    lv_obj_t *obj = lv_image_create(parent_obj);
+                    objects.linked = obj;
+                    lv_obj_set_pos(obj, 66, 78);
+                    lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                    lv_image_set_src(obj, &img_linked);
+                }
+                {
                     // date_value
                     lv_obj_t *obj = lv_label_create(parent_obj);
                     objects.date_value = obj;
@@ -150,6 +178,19 @@ void create_screen_watch() {
 }
 
 void tick_screen_watch() {
+    {
+        bool new_val = get_var__no_host_connected_();
+        bool cur_val = lv_obj_has_flag(objects.linked, LV_OBJ_FLAG_HIDDEN);
+        if (new_val != cur_val) {
+            tick_value_change_obj = objects.linked;
+            if (new_val) {
+                lv_obj_add_flag(objects.linked, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_remove_flag(objects.linked, LV_OBJ_FLAG_HIDDEN);
+            }
+            tick_value_change_obj = NULL;
+        }
+    }
     {
         const char *new_val = get_var__date_value_();
         const char *cur_val = lv_label_get_text(objects.date_value);
@@ -367,7 +408,7 @@ void create_screen_settings() {
             objects.apps_button = obj;
             lv_obj_set_pos(obj, 46, 207);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_load_apps, LV_EVENT_CLICKED, (void *)0);
+            lv_obj_add_event_cb(obj, action_sync_ntp, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
