@@ -85,6 +85,8 @@ static constexpr uint32_t step_count_poll_ms = 100;
 static int last_step_reset_year = -1;
 static int last_step_reset_month = -1;
 static int last_step_reset_day = -1;
+static uint32_t last_step_debug_ms = 0;
+static constexpr uint32_t step_debug_interval_ms = 10000;
 
 static void reset_touch_controller() {
     pinMode(TP_RESET, OUTPUT);
@@ -127,6 +129,16 @@ std::unique_ptr<Arduino_IIC> touch(new Arduino_FT3x68(
 
 void touch_interrupt_handler() {
     touch->IIC_Interrupt_Flag = true;
+}
+
+void imu_interrupt_handler() {
+    sw_step_counter_on_interrupt();
+}
+
+static void attach_imu_interrupt() {
+    pinMode(IMU_INT_GPIO, INPUT);
+    detachInterrupt(digitalPinToInterrupt(IMU_INT_GPIO));
+    attachInterrupt(digitalPinToInterrupt(IMU_INT_GPIO), imu_interrupt_handler, CHANGE);
 }
 
 static void mark_user_activity() {
@@ -523,20 +535,28 @@ static void init_step_counter() {
         return;
     }
 
-    Serial.println("QMI8658 init OK");
+    Serial.printf("QMI8658 init OK (chip ID=0x%02X)\n", imu.getChipID());
 
-    // Configure accelerometer at 125 Hz / ±2g for hardware pedometer.
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_125Hz);
+    // Pedometer timing is tied to accelerometer ODR (SensorLib reference: 62.5 Hz / ±2g).
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_62_5Hz);
     imu.enableAccelerometer();
     delay(50);
 
-    // Initialise hardware pedometer (preserves count across re-inits via step_offset).
     sw_step_counter_bind(&imu);
-    sw_step_counter_init();
-
     step_offset = step_count;
+    if (!sw_step_counter_init()) {
+        Serial.println("QMI8658 pedometer enable FAILED");
+        snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+        return;
+    }
+
+    attach_imu_interrupt();
+
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_offset));
-    Serial.printf("HW pedometer ready (offset=%lu)\n", static_cast<unsigned long>(step_offset));
+    delay(100);
+    Serial.printf("HW pedometer ready (offset=%lu, hw=%lu)\n",
+                  static_cast<unsigned long>(step_offset),
+                  static_cast<unsigned long>(sw_step_counter_get()));
 }
 
 static void reset_step_counter_if_new_day() {
@@ -576,7 +596,7 @@ static void reset_step_counter_if_new_day() {
 }
 
 static void update_step_count() {
-  if (!imu_ready) {
+  if (!imu_ready || !sw_step_counter_is_ready()) {
     return;
   }
 
@@ -587,11 +607,20 @@ static void update_step_count() {
 
   last_step_read_ms = now_ms;
 
-  uint32_t new_step_count = step_offset + sw_step_counter_get();
+  uint32_t hw_count = sw_step_counter_get();
+  uint32_t new_step_count = step_offset + hw_count;
 
   if (new_step_count != step_count) {
     step_count = new_step_count;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_count));
+  }
+
+  if (now_ms - last_step_debug_ms >= step_debug_interval_ms) {
+    last_step_debug_ms = now_ms;
+    Serial.printf("[steps] total=%lu offset=%lu hw=%lu\n",
+                  static_cast<unsigned long>(step_count),
+                  static_cast<unsigned long>(step_offset),
+                  static_cast<unsigned long>(hw_count));
   }
 }
 

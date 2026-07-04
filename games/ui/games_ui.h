@@ -15,12 +15,12 @@ struct GamesUiRefs {
     lv_obj_t *status_label;
     lv_obj_t *game_2048_button;
     lv_obj_t *game_2048_label;
+    lv_obj_t *game_tetris_button;
+    lv_obj_t *game_tetris_label;
     lv_obj_t *new_game_button;
     lv_obj_t *new_game_label;
     lv_obj_t *back_button;
     lv_obj_t *back_label;
-    lv_obj_t *content_panel;
-    lv_obj_t *menu_hint_label;
     lv_obj_t *game_container;
 };
 
