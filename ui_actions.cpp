@@ -9,6 +9,7 @@
 #include "ble_host.h"
 
 extern "C" void enter_deep_sleep();
+extern "C" void disable_all_rf();
 extern "C" void sync_ntp_now();
 extern "C" void adjust_watch_brightness(int delta);
 extern "C" bool is_watch_brightness_at_max();
@@ -91,8 +92,8 @@ extern "C" void bind_manual_ui_events() {
     lv_obj_add_flag(objects.bg_settings, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_flag(objects.settings_sleep_button, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_add_flag(objects.settings_sleep_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(objects.no_rf_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.no_rf_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -108,6 +109,11 @@ extern "C" void bind_manual_ui_events() {
 extern "C" void action_go_to_deep_sleep(lv_event_t *e) {
     LV_UNUSED(e);
     enter_deep_sleep();
+}
+
+extern "C" void action_disable_rf(lv_event_t *e) {
+    LV_UNUSED(e);
+    disable_all_rf();
 }
 
 extern "C" void action_sync_ntp(lv_event_t *e) {

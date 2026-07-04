@@ -1,6 +1,7 @@
 #include "ble_host.h"
 
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include <lvgl.h>
 #include <string.h>
 #include <SD.h>
@@ -9,6 +10,10 @@
 #include "pin_config.h"
 #include "ui/screens.h"
 
+char ble_wifi_ssid[64] = {};
+char ble_wifi_password[64] = {};
+volatile bool ble_wifi_credentials_received = false;
+
 static const char* kDeviceName = "ArcaneWatch";
 
 static const char* kServiceUUID        = "4FAFC001-1DD4-4BB0-8F92-76857221A8C0";
@@ -16,10 +21,18 @@ static const char* kTimeSyncUUID       = "4FAFC002-1DD4-4BB0-8F92-76857221A8C0";
 static const char* kWatchCommandUUID   = "4FAFC003-1DD4-4BB0-8F92-76857221A8C0";
 static const char* kNotificationUUID   = "4FAFC004-1DD4-4BB0-8F92-76857221A8C0";
 static const char* kMarauderBridgeUUID = "4FAFC005-1DD4-4BB0-8F92-76857221A8C0";
+static const char* kWifiConfigUUID     = WIFI_CONFIG_CHAR_UUID;
+static const char* kFileCtrlUUID       = FILE_CTRL_CHAR_UUID;
+static const char* kFileDataUUID       = FILE_DATA_CHAR_UUID;
 
 static const char* kPairedFilePath = "/bluetooth/paired_devices.cfg";
 static constexpr size_t kMaxPaired = 16;
 static constexpr uint32_t kAdvertisingTimeoutMs = 300000; // 5 min
+// Connection interval units are 1.25 ms (80 = 100 ms, 160 = 200 ms).
+static constexpr uint16_t kConnIntervalMin = 80;
+static constexpr uint16_t kConnIntervalMax = 160;
+static constexpr uint16_t kConnLatency = 4;
+static constexpr uint16_t kConnTimeout = 500; // 5 s
 
 namespace {
 
@@ -35,6 +48,9 @@ NimBLECharacteristic*  s_time_sync_char    = nullptr;
 NimBLECharacteristic*  s_watch_cmd_char    = nullptr;
 NimBLECharacteristic*  s_notification_char = nullptr;
 NimBLECharacteristic*  s_marauder_char     = nullptr;
+NimBLECharacteristic*  s_wifi_config_char  = nullptr;
+NimBLECharacteristic*  s_file_ctrl_char    = nullptr;
+NimBLECharacteristic*  s_file_data_char    = nullptr;
 
 // Paired devices list
 size_t s_paired_count = 0;
@@ -43,7 +59,7 @@ char s_paired_list[kMaxPaired][18];
 // Pending pairing
 bool s_pairing_pending = false;
 char s_pending_pair_mac[18];
-uint16_t s_pending_conn_handle = 0;
+uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 bool s_pairing_popup_shown = false;
 
 // Pending notification from phone
@@ -59,11 +75,63 @@ PendingNotification s_pending_notification = {};
 char s_pending_marauder_response[512];
 bool s_marauder_response_pending = false;
 
+// Pending file command (deferred from BLE callback to main loop)
+struct PendingFileCmd {
+    String action;
+    String args;
+    bool pending;
+    bool cancelled;
+};
+PendingFileCmd s_pending_file_cmd = {};
+
+// File transfer state
+static File s_upload_file;
+static bool s_upload_in_progress = false;
+static constexpr size_t kFileChunkSize = 480;
+static constexpr int kMaxListEntries = 50;
+static constexpr size_t kMaxListResponseLen = 4096;
+
 // Time sync result
 bool s_time_sync_result_pending = false;
 bool s_time_sync_ok = false;
 
+// Saved state for shutdown/restart coordination with Marauder BLE
+static bool s_host_was_advertising = false;
+
 extern "C" void ble_set_time_from_epoch(time_t epoch);
+
+static bool mac_normalize(const char* in, char out[18]) {
+    if (!in) return false;
+    size_t len = strlen(in);
+    if (len != 17) return false;
+
+    for (size_t i = 0; i < 17; i++) {
+        char c = in[i];
+        if (i % 3 == 2) {
+            if (c != ':') return false;
+            out[i] = ':';
+        } else if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) {
+            out[i] = c;
+        } else if (c >= 'a' && c <= 'f') {
+            out[i] = static_cast<char>(c - 'a' + 'A');
+        } else {
+            return false;
+        }
+    }
+    out[17] = '\0';
+    return true;
+}
+
+static void request_power_friendly_conn_params(uint16_t connHandle) {
+    if (!s_server || connHandle == BLE_HS_CONN_HANDLE_NONE) return;
+    s_server->updateConnParams(
+        connHandle, kConnIntervalMin, kConnIntervalMax, kConnLatency, kConnTimeout);
+}
+
+static void stop_advertising_if_active() {
+    if (!s_advertising || !s_server) return;
+    s_server->getAdvertising()->stop();
+}
 
 void notify_marauder(const char* data) {
     if (!s_connected || !s_marauder_char) return;
@@ -79,13 +147,37 @@ static bool paired_dirty = false;
 
 static void paired_sd_init() {
     if (paired_sd_inited) return;
-    paired_spi = new SPIClass(HSPI);
-    paired_spi->begin(SDMMC_CLK, SDMMC_DATA, SDMMC_CMD, SDMMC_CS);
+    if (paired_spi == nullptr) {
+        paired_spi = new SPIClass(HSPI);
+        paired_spi->begin(SDMMC_CLK, SDMMC_DATA, SDMMC_CMD, SDMMC_CS);
+    }
     if (!SD.begin(SDMMC_CS, *paired_spi, 25000000)) {
-        Serial.println("[BLE] SD init failed for paired devices");
+        Serial.println("[BLE] SD init failed");
         return;
     }
     paired_sd_inited = true;
+}
+
+static bool ensure_sd_for_files() {
+    if (!paired_sd_inited) {
+        paired_sd_init();
+    }
+    return paired_sd_inited;
+}
+
+static const char* sd_entry_basename(File& entry) {
+    const char* name = entry.name();
+    if (!name || !name[0]) return "";
+    const char* slash = strrchr(name, '/');
+    return slash ? slash + 1 : name;
+}
+
+static size_t ble_max_payload() {
+    uint16_t mtu = NimBLEDevice::getMTU();
+    if (mtu < 23) mtu = 23;
+    size_t payload = mtu - 3;
+    if (payload > kFileChunkSize) payload = kFileChunkSize;
+    return payload;
 }
 
 void paired_load() {
@@ -105,24 +197,11 @@ void paired_load() {
     while (f.available() && s_paired_count < kMaxPaired) {
         String line = f.readStringUntil('\n');
         line.trim();
-        size_t len = line.length();
-        if (len == 17) {
-            bool valid = true;
-            for (size_t i = 0; i < 17; i++) {
-                char c = line[i];
-                if (i % 3 == 2) {
-                    if (c != ':') { valid = false; break; }
-                } else {
-                    if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) {
-                        valid = false; break;
-                    }
-                }
-            }
-            if (valid) {
-                strncpy(s_paired_list[s_paired_count], line.c_str(), 18);
-                s_paired_list[s_paired_count][17] = '\0';
-                s_paired_count++;
-            }
+        char normalized[18];
+        if (mac_normalize(line.c_str(), normalized)) {
+            strncpy(s_paired_list[s_paired_count], normalized, 18);
+            s_paired_list[s_paired_count][17] = '\0';
+            s_paired_count++;
         }
     }
     f.close();
@@ -158,8 +237,11 @@ bool paired_is_known(const char* mac) {
 }
 
 void paired_add(const char* mac) {
+    char normalized[18];
+    if (!mac_normalize(mac, normalized)) return;
+    if (paired_is_known(normalized)) return;
     if (s_paired_count >= kMaxPaired) return;
-    strncpy(s_paired_list[s_paired_count], mac, 18);
+    strncpy(s_paired_list[s_paired_count], normalized, 18);
     s_paired_list[s_paired_count][17] = '\0';
     s_paired_count++;
     paired_dirty = true;
@@ -170,17 +252,26 @@ void paired_add(const char* mac) {
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
         std::string macStr = connInfo.getAddress().toString();
-        const char* mac = macStr.c_str();
+        char mac[18];
+        if (!mac_normalize(macStr.c_str(), mac)) {
+            Serial.printf("[BLE] Invalid central address: %s\n", macStr.c_str());
+            pServer->disconnect(connInfo.getConnHandle());
+            return;
+        }
+
+        s_conn_handle = connInfo.getConnHandle();
+        stop_advertising_if_active();
+        request_power_friendly_conn_params(s_conn_handle);
 
         Serial.printf("[BLE] Central connected: %s\n", mac);
 
         if (paired_is_known(mac)) {
             s_connected = true;
+            s_pairing_pending = false;
             Serial.println("[BLE] Device is paired, accepting connection");
         } else {
             strncpy(s_pending_pair_mac, mac, 18);
             s_pending_pair_mac[17] = '\0';
-            s_pending_conn_handle = connInfo.getConnHandle();
             s_pairing_pending = true;
             s_pairing_popup_shown = false;
             s_connected = false;
@@ -189,10 +280,12 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     }
 
     void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
+        (void)connInfo;
         s_connected = false;
         s_pairing_pending = false;
         s_pairing_popup_shown = false;
-        Serial.println("[BLE] Central disconnected");
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        Serial.printf("[BLE] Central disconnected, reason=%d\n", reason);
 
         if (s_advertising && s_server) {
             s_advertising_start_ms = millis();
@@ -329,7 +422,281 @@ class MarauderCallbacks : public NimBLECharacteristicCallbacks {
     }
 };
 
+class WiFiConfigCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo& connInfo) override {
+        NimBLEAttValue val = pChar->getValue();
+        if (val.length() == 0) return;
+
+        Serial.printf("[BLE] WiFi config received: %s\n", val.c_str());
+
+        const char* data = val.c_str();
+        size_t len = val.length();
+
+        // Find newline separating SSID and password
+        const char* nl = (const char*)memchr(data, '\n', len);
+        size_t ssid_len = nl ? (nl - data) : len;
+        size_t pass_len = nl ? (len - (nl - data) - 1) : 0;
+
+        if (ssid_len == 0 || ssid_len >= sizeof(ble_wifi_ssid)) {
+            Serial.println("[BLE] WiFi config: invalid SSID");
+            return;
+        }
+
+        memcpy(ble_wifi_ssid, data, ssid_len);
+        ble_wifi_ssid[ssid_len] = '\0';
+
+        if (pass_len >= sizeof(ble_wifi_password)) {
+            pass_len = sizeof(ble_wifi_password) - 1;
+        }
+        if (nl && pass_len > 0) {
+            memcpy(ble_wifi_password, nl + 1, pass_len);
+        }
+        ble_wifi_password[pass_len] = '\0';
+
+        // Persist to NVS
+        {
+            Preferences prefs;
+            prefs.begin("wifi", false);
+            prefs.putString("ssid", ble_wifi_ssid);
+            prefs.putString("password", ble_wifi_password);
+            prefs.end();
+        }
+
+        ble_wifi_credentials_received = true;
+        Serial.printf("[BLE] WiFi saved — SSID: '%s'  Password: '%s'\n",
+                      ble_wifi_ssid, ble_wifi_password);
+    }
+};
+
+// --- File transfer helpers ---
+
+static void send_file_ctrl(const char* msg) {
+    if (!s_file_ctrl_char || !s_server || s_server->getConnectedCount() == 0) return;
+    s_file_ctrl_char->setValue(msg);
+    s_file_ctrl_char->notify();
+}
+
+static void handle_file_list(const char* path) {
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("LIST:ERR:SD card not available");
+        return;
+    }
+
+    File dir = SD.open(path);
+    if (!dir || !dir.isDirectory()) {
+        String err = "LIST:ERR:Cannot open ";
+        err += path;
+        send_file_ctrl(err.c_str());
+        return;
+    }
+
+    const size_t maxPayload = ble_max_payload();
+    String response = "LIST:OK:";
+    int count = 0;
+    bool first = true;
+
+    File entry = dir.openNextFile();
+    while (entry && count < kMaxListEntries) {
+        String item = String(sd_entry_basename(entry)) + ":";
+        item += String(entry.size()) + ":";
+        item += entry.isDirectory() ? "D" : "F";
+        size_t extra = first ? item.length() : item.length() + 1;
+        if (response.length() + extra > maxPayload) {
+            entry.close();
+            break;
+        }
+        if (!first) response += "|";
+        first = false;
+        response += item;
+        entry.close();
+        entry = dir.openNextFile();
+        count++;
+    }
+    dir.close();
+
+    send_file_ctrl(response.c_str());
+}
+
+static void handle_file_read(const char* path) {
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("READ:ERR:SD card not available");
+        return;
+    }
+
+    File f = SD.open(path, FILE_READ);
+    if (!f) {
+        String err = "READ:ERR:Cannot open ";
+        err += path;
+        send_file_ctrl(err.c_str());
+        return;
+    }
+
+    size_t fileSize = f.size();
+    char header[32];
+    snprintf(header, sizeof(header), "READ:OK:%u", (unsigned)fileSize);
+    send_file_ctrl(header);
+
+    const size_t chunkSize = ble_max_payload();
+    uint8_t* buf = (uint8_t*)malloc(chunkSize);
+    if (!buf) {
+        f.close();
+        send_file_ctrl("READ:ERR:Out of memory");
+        return;
+    }
+
+    size_t remaining = fileSize;
+    while (remaining > 0) {
+        size_t toRead = (remaining > chunkSize) ? chunkSize : remaining;
+        size_t bytesRead = f.read(buf, toRead);
+        if (bytesRead == 0) break;
+        if (s_file_data_char && s_server && s_server->getConnectedCount() > 0) {
+            s_file_data_char->setValue(buf, bytesRead);
+            s_file_data_char->notify();
+        }
+        remaining -= bytesRead;
+        delay(2);
+    }
+    f.close();
+    free(buf);
+
+    send_file_ctrl("READ:DONE");
+}
+
+static void handle_file_write(const char* path, size_t totalSize) {
+    (void)totalSize;
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("WRITE:ERR:SD card not available");
+        return;
+    }
+
+    if (s_upload_in_progress) {
+        s_upload_file.close();
+        s_upload_in_progress = false;
+    }
+
+    s_upload_file = SD.open(path, FILE_WRITE);
+    if (!s_upload_file) {
+        String err = "WRITE:ERR:Cannot create ";
+        err += path;
+        send_file_ctrl(err.c_str());
+        return;
+    }
+
+    s_upload_in_progress = true;
+    send_file_ctrl("WRITE:READY");
+}
+
+static void handle_file_done(const char* path) {
+    (void)path;
+    if (s_upload_in_progress) {
+        s_upload_file.close();
+        s_upload_in_progress = false;
+    }
+    send_file_ctrl("WRITE:DONE");
+}
+
+static void handle_file_delete(const char* path) {
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("DELETE:ERR:SD card not available");
+        return;
+    }
+
+    bool ok = false;
+    File f = SD.open(path);
+    if (f) {
+        ok = f.isDirectory() ? SD.rmdir(path) : SD.remove(path);
+        f.close();
+    }
+    send_file_ctrl(ok ? "DELETE:OK" : "DELETE:ERR:Cannot delete");
+}
+
+static void handle_file_mkdir(const char* path) {
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("MKDIR:ERR:SD card not available");
+        return;
+    }
+
+    bool ok = SD.mkdir(path);
+    send_file_ctrl(ok ? "MKDIR:OK" : "MKDIR:ERR:Cannot create");
+}
+
+static void handle_file_exists(const char* path) {
+    if (!ensure_sd_for_files()) {
+        send_file_ctrl("EXISTS:ERR:SD card not available");
+        return;
+    }
+
+    bool exists = SD.exists(path);
+    send_file_ctrl(exists ? "EXISTS:OK:true" : "EXISTS:OK:false");
+}
+
+// --- File control callbacks ---
+
+class FileControlCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo& connInfo) override {
+        NimBLEAttValue val = pChar->getValue();
+        if (val.length() == 0) return;
+
+        String cmd = val.c_str();
+        Serial.printf("[BLE] File cmd: %s\n", cmd.c_str());
+
+        int colon = cmd.indexOf(':');
+        if (colon < 0) return;
+
+        String action = cmd.substring(0, colon);
+        String args = cmd.substring(colon + 1);
+
+        if (s_pending_file_cmd.pending && !s_pending_file_cmd.cancelled) {
+            Serial.println("[BLE] File cmd dropped — previous still pending");
+            return;
+        }
+
+        // DONE is fast and must execute inline (closes upload file handle)
+        if (action == "DONE") {
+            if (s_pairing_pending) {
+                send_file_ctrl("ERR:Pairing required on watch");
+                return;
+            }
+            handle_file_done(args.c_str());
+            return;
+        }
+
+        s_pending_file_cmd.action = action;
+        s_pending_file_cmd.args = args;
+        s_pending_file_cmd.pending = true;
+        s_pending_file_cmd.cancelled = false;
+    }
+};
+
+class FileDataCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo& connInfo) override {
+        if (!s_upload_in_progress || !s_upload_file) return;
+
+        NimBLEAttValue val = pChar->getValue();
+        size_t len = val.length();
+        if (len == 0) return;
+
+        s_upload_file.write(val.data(), len);
+    }
+};
+
 } // namespace
+
+// --- File transfer public helpers ---
+
+void ble_host_send_file_ctrl(const char* response) {
+    send_file_ctrl(response);
+}
+
+void ble_host_send_file_data(const uint8_t* data, size_t len) {
+    if (!s_file_data_char || !s_server || s_server->getConnectedCount() == 0) return;
+    s_file_data_char->setValue((uint8_t*)data, len);
+    s_file_data_char->notify();
+}
+
+bool ble_host_file_busy() {
+    return s_upload_in_progress;
+}
 
 void ble_host_init() {
     Serial.println("[BLE] Module ready (inactive until set_ble_on(true))");
@@ -338,7 +705,11 @@ void ble_host_init() {
 void ensure_ble_initialized() {
     if (s_ble_initialized) return;
 
+    paired_sd_init();
+
     NimBLEDevice::init(kDeviceName);
+    NimBLEDevice::setMTU(517);
+    NimBLEDevice::setPower(0, NimBLETxPowerType::All);
     if (!NimBLEDevice::setOwnAddrType(0)) {
         Serial.println("[BLE] WARNING: public address not available, using random");
     }
@@ -372,13 +743,33 @@ void ensure_ble_initialized() {
     s_marauder_char->setCallbacks(new MarauderCallbacks());
     s_marauder_char->setValue("");
 
+    s_wifi_config_char = s_service->createCharacteristic(
+        NimBLEUUID(kWifiConfigUUID),
+        NIMBLE_PROPERTY::WRITE
+    );
+    s_wifi_config_char->setCallbacks(new WiFiConfigCallbacks());
+
+    s_file_ctrl_char = s_service->createCharacteristic(
+        NimBLEUUID(kFileCtrlUUID),
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY
+    );
+    s_file_ctrl_char->setCallbacks(new FileControlCallbacks());
+    s_file_ctrl_char->setValue("");
+
+    s_file_data_char = s_service->createCharacteristic(
+        NimBLEUUID(kFileDataUUID),
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY
+    );
+    s_file_data_char->setCallbacks(new FileDataCallbacks());
+    s_file_data_char->setValue("");
+
     s_service->start();
 
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->addServiceUUID(s_service->getUUID());
     adv->enableScanResponse(true);
-    adv->setMinInterval(80);   // 50ms  (unit: 0.625ms)
-    adv->setMaxInterval(160);  // 100ms
+    adv->setMinInterval(160);  // 100 ms (unit: 0.625 ms)
+    adv->setMaxInterval(320);  // 200 ms
     adv->setName(kDeviceName);
     adv->setAppearance(64);  // Generic Watch
 
@@ -418,14 +809,68 @@ void set_ble_on(bool on) {
         }
         s_advertising = false;
 
-        if (s_connected && s_server) {
-            s_server->disconnect(s_pending_conn_handle);
+        if (s_connected && s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            s_server->disconnect(s_conn_handle);
         }
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_connected = false;
         s_pairing_pending = false;
         s_pairing_popup_shown = false;
         Serial.println("[BLE] Advertising stopped");
     }
+}
+
+void ble_host_shutdown() {
+    s_host_was_advertising = s_advertising;
+
+    if (!s_ble_initialized) {
+        return;
+    }
+
+    if (s_server) {
+        s_server->getAdvertising()->stop();
+    }
+
+    if (s_connected && s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        s_server->disconnect(s_conn_handle);
+    }
+    s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+
+    s_advertising = false;
+    s_connected = false;
+    s_pairing_pending = false;
+    s_pairing_popup_shown = false;
+    s_time_sync_result_pending = false;
+    s_marauder_response_pending = false;
+    s_pending_notification.pending = false;
+    if (s_upload_in_progress) {
+        s_upload_file.close();
+        s_upload_in_progress = false;
+    }
+
+    s_server = nullptr;
+    s_service = nullptr;
+    s_time_sync_char = nullptr;
+    s_watch_cmd_char = nullptr;
+    s_notification_char = nullptr;
+    s_marauder_char = nullptr;
+    s_wifi_config_char = nullptr;
+    s_file_ctrl_char = nullptr;
+    s_file_data_char = nullptr;
+
+    s_ble_initialized = false;
+
+    NimBLEDevice::deinit();
+    Serial.println("[BLE] Full shutdown — NimBLE deinitialized");
+}
+
+void ble_host_restart() {
+    if (!s_host_was_advertising) {
+        return;
+    }
+    s_host_was_advertising = false;
+    set_ble_on(true);
+    Serial.println("[BLE] Host restarted after Marauder BLE release");
 }
 
 void ble_host_tick() {
@@ -465,6 +910,7 @@ void ble_host_tick() {
         lv_obj_add_event_cb(accept_btn, [](lv_event_t* e) {
             lv_obj_t* mbox = (lv_obj_t*)lv_event_get_user_data(e);
             paired_add(s_pending_pair_mac);
+            paired_flush();
             s_connected = true;
             s_pairing_pending = false;
             lv_msgbox_close(mbox);
@@ -473,11 +919,12 @@ void ble_host_tick() {
         lv_obj_t* reject_btn = lv_msgbox_add_footer_button(mbox, "Reject");
         lv_obj_add_event_cb(reject_btn, [](lv_event_t* e) {
             lv_obj_t* mbox = (lv_obj_t*)lv_event_get_user_data(e);
-            if (s_server) {
-                s_server->disconnect(s_pending_conn_handle);
+            if (s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                s_server->disconnect(s_conn_handle);
             }
             s_pairing_pending = false;
             s_pairing_popup_shown = false;
+            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             if (s_advertising) {
                 s_advertising_start_ms = millis();
             }
@@ -509,6 +956,38 @@ void ble_host_tick() {
         }, LV_EVENT_CLICKED, mbox);
     }
 
+    // Process pending file command (deferred from BLE callback to avoid blocking)
+    if (s_pending_file_cmd.pending && !s_pending_file_cmd.cancelled) {
+        s_pending_file_cmd.pending = false;
+        const String& action = s_pending_file_cmd.action;
+        const String& args = s_pending_file_cmd.args;
+
+        if (s_pairing_pending) {
+            send_file_ctrl("ERR:Pairing required on watch");
+            return;
+        }
+
+        if (action == "LIST") {
+            handle_file_list(args.c_str());
+        } else if (action == "READ") {
+            handle_file_read(args.c_str());
+        } else if (action == "WRITE") {
+            int sizeSep = args.lastIndexOf(':');
+            if (sizeSep > 0) {
+                String path = args.substring(0, sizeSep);
+                String sizeStr = args.substring(sizeSep + 1);
+                size_t totalSize = (size_t)sizeStr.toInt();
+                handle_file_write(path.c_str(), totalSize);
+            }
+        } else if (action == "DELETE") {
+            handle_file_delete(args.c_str());
+        } else if (action == "MKDIR") {
+            handle_file_mkdir(args.c_str());
+        } else if (action == "EXISTS") {
+            handle_file_exists(args.c_str());
+        }
+    }
+
     // Process pending marauder response
     if (s_marauder_response_pending && s_connected && s_marauder_char) {
         s_marauder_response_pending = false;
@@ -523,6 +1002,14 @@ bool ble_host_is_connected() {
 
 bool ble_host_is_advertising() {
     return s_advertising;
+}
+
+bool ble_host_is_pairing_pending() {
+    return s_pairing_pending;
+}
+
+bool ble_host_needs_bt_wakeup() {
+    return s_advertising || s_connected;
 }
 
 void ble_host_send_command(const char* cmd) {

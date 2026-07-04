@@ -477,3 +477,24 @@ extern "C" bool audio_player_is_playing() {
 
 extern "C" void audio_player_task() {
 }
+
+extern "C" void audio_player_suspend_i2s(void) {
+    if (!audio_init_done) {
+        return;
+    }
+    i2s.end();
+    Serial.println("[AudioPlayer] I2S suspended for recorder");
+}
+
+extern "C" void audio_player_resume_i2s(void) {
+    if (!audio_init_done) {
+        return;
+    }
+
+    i2s.setPins(I2S_SCLK_PIN, I2S_LRCK_PIN, I2S_DSDIN_PIN, I2S_ASDOUT_PIN, I2S_MCLK_PIN);
+    if (!i2s.begin(I2S_MODE_STD, 44100, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO, get_i2s_slot_mask())) {
+        Serial.printf("[AudioPlayer] I2S resume failed err=%d\n", i2s.lastError());
+        return;
+    }
+    Serial.println("[AudioPlayer] I2S resumed after recorder");
+}

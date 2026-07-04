@@ -62,6 +62,7 @@ void create_screen_watch() {
                     lv_obj_set_pos(obj, 56, 66);
                     lv_obj_set_size(obj, 96, 98);
                     lv_obj_add_event_cb(obj, action_set_ble_on, LV_EVENT_PRESSED, (void *)0);
+                    lv_obj_set_style_shadow_opa(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_obj_set_style_bg_opa(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
                     {
                         lv_obj_t *parent_obj = obj;
@@ -319,12 +320,12 @@ void create_screen_settings() {
             }
         }
         {
-            // settings_sleep_button
+            // no_rf_button
             lv_obj_t *obj = lv_button_create(parent_obj);
-            objects.settings_sleep_button = obj;
+            objects.no_rf_button = obj;
             lv_obj_set_pos(obj, 46, 381);
             lv_obj_set_size(obj, 316, 88);
-            lv_obj_add_event_cb(obj, action_go_to_deep_sleep, LV_EVENT_CLICKED, (void *)0);
+            lv_obj_add_event_cb(obj, action_disable_rf, LV_EVENT_CLICKED, (void *)0);
             lv_obj_set_style_bg_image_src(obj, &img_button, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_image_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -333,16 +334,16 @@ void create_screen_settings() {
             {
                 lv_obj_t *parent_obj = obj;
                 {
-                    // sleep_button_label
+                    // no_rf_button_label
                     lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.sleep_button_label = obj;
+                    objects.no_rf_button_label = obj;
                     lv_obj_set_pos(obj, 0, 0);
                     lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
                     lv_label_set_long_mode(obj, LV_LABEL_LONG_CLIP);
                     lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_obj_set_style_text_color(obj, lv_color_hex(0xf6a210), LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_obj_set_style_bg_opa(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text_static(obj, "Deep sleep");
+                    lv_label_set_text_static(obj, "No RF");
                 }
             }
         }

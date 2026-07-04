@@ -5,6 +5,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <WiFi.h>
+#include <Preferences.h>
 #include <esp32-hal-bt.h>
 #include <esp_sleep.h>
 #include <esp_sntp.h>
@@ -43,6 +44,7 @@ static bool rtc_ready = false;
 static uint32_t last_rtc_sync_ms = 0;
 static uint32_t last_user_activity_ms = 0;
 static bool light_sleep_pending = false;
+static bool display_sleep_active = false;
 static bool touch_state_needs_reset = false;
 static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 
@@ -56,8 +58,9 @@ static TimeSyncState time_sync_state = TimeSyncState::idle;
 static uint32_t time_sync_started_at_ms = 0;
 static bool time_sync_requested = false;
 
-static const char *wifi_ssid = "Sectumsempra";
-static const char *wifi_password = "AD02NE06D16EF";
+static char wifi_ssid[64] = "Sectumsempra";
+static char wifi_password[64] = "AD02NE06D16EF";
+static bool wifi_keep_alive = false;
 static const char *ntp_server = "time.cloudflare.com";
 static const char *madrid_tz = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr uint32_t light_sleep_idle_ms = 10000;
@@ -78,7 +81,7 @@ static bool imu_ready = false;
 static uint32_t step_count = 0;
 static uint32_t step_offset = 0;  // accumulated count from previous re-inits
 static uint32_t last_step_read_ms = 0;
-static constexpr uint32_t step_count_poll_ms = 8;
+static constexpr uint32_t step_count_poll_ms = 100;
 static int last_step_reset_year = -1;
 static int last_step_reset_month = -1;
 static int last_step_reset_day = -1;
@@ -129,6 +132,14 @@ void touch_interrupt_handler() {
 static void mark_user_activity() {
     last_user_activity_ms = millis();
     light_sleep_pending = false;
+    if (display_sleep_active) {
+        display_sleep_active = false;
+        gfx->displayOn();
+        if (display) {
+            lv_obj_invalidate(lv_scr_act());
+            lv_refr_now(display);
+        }
+    }
 }
 
 static void apply_watch_brightness(uint8_t brightness) {
@@ -168,6 +179,8 @@ static bool is_bluetooth_enabled() {
 extern "C" void enter_deep_sleep();
 extern "C" void sync_ntp_now();
 extern "C" bool marauder_time_sync_busy();
+extern "C" bool marauder_app_is_busy();
+extern "C" void marauder_force_stop_all();
 
 static bool should_sync_ntp_at_boot() {
     return boot_wakeup_cause == ESP_SLEEP_WAKEUP_UNDEFINED;
@@ -202,6 +215,9 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
 
     if (touch->IIC_Interrupt_Flag) {
         touch->IIC_Interrupt_Flag = false;
+        if (display_sleep_active) {
+            mark_user_activity();
+        }
     }
 
     int fingers = static_cast<int>(touch->IIC_Read_Device_Value(
@@ -385,6 +401,11 @@ extern "C" void ble_set_time_from_epoch(time_t epoch) {
 }
 
 static void finish_time_sync() {
+    if (wifi_keep_alive) {
+        time_sync_state = TimeSyncState::idle;
+        Serial.println("WiFi keep-alive: staying connected");
+        return;
+    }
     WiFi.disconnect(true, true);
     WiFi.mode(WIFI_OFF);
     Wire.begin(IIC_SDA, IIC_SCL);
@@ -397,6 +418,10 @@ static void request_time_sync_from_wifi() {
 }
 
 static void process_time_sync_from_wifi() {
+    if (marauder_app_is_busy()) {
+        return;
+    }
+
     setenv("TZ", madrid_tz, 1);
     tzset();
 
@@ -500,23 +525,18 @@ static void init_step_counter() {
 
     Serial.println("QMI8658 init OK");
 
-    // Configure accelerometer at 128 Hz / ±2g for software step detection.
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_LOWPOWER_128Hz);
+    // Configure accelerometer at 125 Hz / ±2g for hardware pedometer.
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_125Hz);
     imu.enableAccelerometer();
     delay(50);
 
-    // Diagnostic: confirm accel is producing non-zero samples.
-    float ax = 0, ay = 0, az = 0;
-    imu.getAccelerometer(ax, ay, az);
-    Serial.printf("[IMU] accel check: ax=%.3f ay=%.3f az=%.3f\n", ax, ay, az);
-
-    // Initialise software step counter (preserves count across re-inits via step_offset).
-    // step_count already includes step_offset (step_count = step_offset + sw_counter),
-    // so just carry forward the current total as the new offset.
-    step_offset = step_count;
+    // Initialise hardware pedometer (preserves count across re-inits via step_offset).
+    sw_step_counter_bind(&imu);
     sw_step_counter_init();
+
+    step_offset = step_count;
     snprintf(steps_label_text, sizeof(steps_label_text), "%lu", static_cast<unsigned long>(step_offset));
-    Serial.printf("Software step counter ready (offset=%lu)\n", static_cast<unsigned long>(step_offset));
+    Serial.printf("HW pedometer ready (offset=%lu)\n", static_cast<unsigned long>(step_offset));
 }
 
 static void reset_step_counter_if_new_day() {
@@ -566,11 +586,6 @@ static void update_step_count() {
   }
 
   last_step_read_ms = now_ms;
-
-  // Read raw accelerometer and feed software step detection algorithm
-  float ax = 0, ay = 0, az = 0;
-  imu.getAccelerometer(ax, ay, az);
-  sw_step_counter_feed(ax, ay, az, now_ms);
 
   uint32_t new_step_count = step_offset + sw_step_counter_get();
 
@@ -663,8 +678,22 @@ static void resume_display_after_sleep() {
     touch->IIC_Interrupt_Flag = false;
     reset_touch_state();
 
-    // Re-initialise the IMU: light sleep can reset the I2C peripheral and
-    // leave the pedometer engine in an unknown state.
+    Wire.begin(IIC_SDA, IIC_SCL);
+
+    // If a new day started while asleep, reset the counter to zero.
+    reset_step_counter_if_new_day();
+
+    // Read HW pedometer count BEFORE re-initialising the IMU,
+    // so steps taken during light sleep are not lost.
+    uint32_t pre_reset_hw = 0;
+    if (imu_ready) {
+        pre_reset_hw = sw_step_counter_get();
+    }
+    step_count = step_offset + pre_reset_hw;
+
+    // Re-initialise the IMU: light sleep can reset the I2C peripheral.
+    // This resets the HW pedometer counter to 0, so we pass step_count
+    // through step_offset (set inside init_step_counter).
     init_step_counter();
 
     // Reset LVGL indev internal state so stale gesture/press flags
@@ -681,6 +710,15 @@ static void resume_display_after_sleep() {
     }
 }
 
+static void enter_display_sleep_only() {
+    if (display_sleep_active) {
+        return;
+    }
+    display_sleep_active = true;
+    Serial.println("Display sleep (BLE active)");
+    suspend_display_for_sleep();
+}
+
 static void enter_light_sleep_if_idle() {
     if (millis() - last_user_activity_ms < light_sleep_idle_ms || light_sleep_pending) {
         return;
@@ -690,11 +728,27 @@ static void enter_light_sleep_if_idle() {
         return;
     }
 
-    if (ble_host_is_connected()) {
+    if (recorder_app_is_active()) {
+        return;
+    }
+
+    if (ble_host_is_pairing_pending() || ble_host_file_busy()) {
+        return;
+    }
+
+    if (marauder_app_is_busy()) {
+        return;
+    }
+
+    // BLE radio events wake the CPU immediately from light sleep, causing a
+    // display off/on loop. Keep the link alive but only turn off the panel.
+    if (ble_host_needs_bt_wakeup()) {
+        enter_display_sleep_only();
         return;
     }
 
     light_sleep_pending = true;
+    display_sleep_active = false;
     Serial.println("Entering light sleep");
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
@@ -719,6 +773,17 @@ extern "C" void enter_deep_sleep() {
 
     delay(50);
     esp_deep_sleep_start();
+}
+
+extern "C" void disable_all_rf() {
+    marauder_force_stop_all();
+    wifi_keep_alive = false;
+    time_sync_state = TimeSyncState::idle;
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    Wire.begin(IIC_SDA, IIC_SCL);
+    set_ble_on(false);
+    Serial.println("RF disabled: WiFi and BT off");
 }
 
 extern "C" void sync_ntp_now() {
@@ -921,6 +986,23 @@ void setup() {
     soundmachine_app_init();
     audio_player_init();
     ble_host_init();
+
+    {
+        Preferences prefs;
+        prefs.begin("wifi", true);
+        String saved = prefs.getString("ssid", "");
+        if (saved.length() > 0) {
+            strncpy(wifi_ssid, saved.c_str(), sizeof(wifi_ssid) - 1);
+            wifi_ssid[sizeof(wifi_ssid) - 1] = '\0';
+            saved = prefs.getString("password", "");
+            strncpy(wifi_password, saved.c_str(), sizeof(wifi_password) - 1);
+            wifi_password[sizeof(wifi_password) - 1] = '\0';
+            wifi_keep_alive = true;
+            Serial.printf("Loaded WiFi credentials from NVS: %s\n", wifi_ssid);
+        }
+        prefs.end();
+    }
+
     Serial.println("UI ready");
 
     if (should_sync_ntp_at_boot()) {
@@ -932,6 +1014,27 @@ void setup() {
 
 void loop() {
   check_reset_button();
+
+  if (ble_wifi_credentials_received) {
+      ble_wifi_credentials_received = false;
+      strncpy(wifi_ssid, ble_wifi_ssid, sizeof(wifi_ssid) - 1);
+      wifi_ssid[sizeof(wifi_ssid) - 1] = '\0';
+      strncpy(wifi_password, ble_wifi_password, sizeof(wifi_password) - 1);
+      wifi_password[sizeof(wifi_password) - 1] = '\0';
+      {
+          Preferences prefs;
+          prefs.begin("wifi", false);
+          prefs.putString("ssid", wifi_ssid);
+          prefs.putString("password", wifi_password);
+          prefs.end();
+      }
+      wifi_keep_alive = true;
+      WiFi.disconnect(true, true);
+      WiFi.mode(WIFI_OFF);
+      time_sync_state = TimeSyncState::idle;
+      request_time_sync_from_wifi();
+  }
+
   periodic_rtc_sync();
   process_time_sync_from_wifi();
   update_step_count();

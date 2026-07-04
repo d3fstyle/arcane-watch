@@ -35,8 +35,8 @@ typedef struct _objects_t {
     lv_obj_t *bg_settings;
     lv_obj_t *settings_ntp_button;
     lv_obj_t *ntp_button_label;
-    lv_obj_t *settings_sleep_button;
-    lv_obj_t *sleep_button_label;
+    lv_obj_t *no_rf_button;
+    lv_obj_t *no_rf_button_label;
     lv_obj_t *marauder_button;
     lv_obj_t *marauder_button_label;
     lv_obj_t *games_button;
