@@ -27,9 +27,11 @@
 #include "apps/src/apps_app.h"
 #include "recorder/src/recorder_app.h"
 #include "soundmachine/src/soundmachine_app.h"
+#include "babymonitor/src/babymonitor_app.h"
 #include "i2s_audio_player.h"
 #include "step_counter_sw.h"
 #include "ble_host.h"
+#include "display_access.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -434,6 +436,10 @@ static void process_time_sync_from_wifi() {
         return;
     }
 
+    if (babymonitor_app_is_active()) {
+        return;
+    }
+
     setenv("TZ", madrid_tz, 1);
     tzset();
 
@@ -769,6 +775,10 @@ static void enter_light_sleep_if_idle() {
         return;
     }
 
+    if (babymonitor_app_is_active()) {
+        return;
+    }
+
     // BLE radio events wake the CPU immediately from light sleep, causing a
     // display off/on loop. Keep the link alive but only turn off the panel.
     if (ble_host_needs_bt_wakeup()) {
@@ -1013,6 +1023,7 @@ void setup() {
     apps_app_init();
     recorder_app_init();
     soundmachine_app_init();
+    babymonitor_app_init();
     audio_player_init();
     ble_host_init();
 
@@ -1061,7 +1072,9 @@ void loop() {
       WiFi.disconnect(true, true);
       WiFi.mode(WIFI_OFF);
       time_sync_state = TimeSyncState::idle;
-      request_time_sync_from_wifi();
+      if (!babymonitor_app_is_active()) {
+          request_time_sync_from_wifi();
+      }
   }
 
   periodic_rtc_sync();
@@ -1074,6 +1087,7 @@ void loop() {
   apps_app_tick();
   recorder_app_tick();
   soundmachine_app_tick();
+  babymonitor_app_tick();
   audio_player_task();
   update_step_label_in_ui();
   action_update_battery_style(nullptr);

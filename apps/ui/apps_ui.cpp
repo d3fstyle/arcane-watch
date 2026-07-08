@@ -59,6 +59,7 @@ void apps_ui_create(AppsUiRefs *ui) {
     // App buttons
     ui->recorder_button = create_action_button(screen, 24, kTopSafeInset + 50, 362, 54, "Recorder", &ui->recorder_label);
     ui->soundmachine_button = create_action_button(screen, 24, kTopSafeInset + 50 + 54 + 10, 362, 54, "Sound Machine", &ui->soundmachine_label);
+    ui->babymonitor_button = create_action_button(screen, 24, kTopSafeInset + 50 + (54 + 10) * 2, 362, 54, "Baby Monitor", &ui->babymonitor_label);
 
     // Back button at bottom
     ui->back_button = create_action_button(screen, 24, kScreenHeight - kBottomSafeInset - 48, 120, 48, "Back", &ui->back_label);

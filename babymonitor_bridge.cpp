@@ -1,0 +1,7 @@
+#include "babymonitor/ui/babymonitor_ui.cpp"
+#include "babymonitor/src/wifi_handoff.cpp"
+#include "babymonitor/src/discovery.cpp"
+#include "babymonitor/src/http_client.cpp"
+#include "babymonitor/src/jpeg_display.cpp"
+#include "babymonitor/src/mjpeg_client.cpp"
+#include "babymonitor/src/babymonitor_app.cpp"

@@ -9,6 +9,7 @@
 #include "../ui/apps_ui.h"
 #include "../../recorder/src/recorder_app.h"
 #include "../../soundmachine/src/soundmachine_app.h"
+#include "../../babymonitor/src/babymonitor_app.h"
 
 namespace {
 
@@ -25,6 +26,12 @@ void soundmachine_button_event(lv_event_t *event) {
     LV_UNUSED(event);
     app.active = false;
     soundmachine_app_open();
+}
+
+void babymonitor_button_event(lv_event_t *event) {
+    LV_UNUSED(event);
+    app.active = false;
+    babymonitor_app_open();
 }
 
 void back_button_event(lv_event_t *event) {
@@ -52,6 +59,7 @@ void ensure_initialized() {
     lv_obj_add_event_cb(app.ui.back_button, back_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.recorder_button, recorder_button_event, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(app.ui.soundmachine_button, soundmachine_button_event, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(app.ui.babymonitor_button, babymonitor_button_event, LV_EVENT_CLICKED, nullptr);
     app.initialized = true;
 }
 

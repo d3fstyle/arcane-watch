@@ -16,6 +16,8 @@ struct AppsUiRefs {
     lv_obj_t *recorder_label;
     lv_obj_t *soundmachine_button;
     lv_obj_t *soundmachine_label;
+    lv_obj_t *babymonitor_button;
+    lv_obj_t *babymonitor_label;
     lv_obj_t *back_button;
     lv_obj_t *back_label;
 };
