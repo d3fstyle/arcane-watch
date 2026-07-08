@@ -56,11 +56,17 @@ NimBLECharacteristic*  s_file_data_char    = nullptr;
 size_t s_paired_count = 0;
 char s_paired_list[kMaxPaired][18];
 
-// Pending pairing
-bool s_pairing_pending = false;
-char s_pending_pair_mac[18];
+// Active, accepted connection
 uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+
+// Pending pairing / device-switch decision (awaiting user on the watch)
+bool s_pairing_pending = false;
 bool s_pairing_popup_shown = false;
+bool s_pending_is_known = false;                          // pending MAC already in list?
+char s_pending_pair_mac[18];
+uint16_t s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;  // link awaiting decision
+bool s_pending_popup_cancel = false;                      // pending link dropped, close popup
+lv_obj_t* s_pairing_mbox = nullptr;
 
 // Pending notification from phone
 struct PendingNotification {
@@ -128,9 +134,18 @@ static void request_power_friendly_conn_params(uint16_t connHandle) {
         connHandle, kConnIntervalMin, kConnIntervalMax, kConnLatency, kConnTimeout);
 }
 
-static void stop_advertising_if_active() {
-    if (!s_advertising || !s_server) return;
-    s_server->getAdvertising()->stop();
+// Keep the watch connectable while BLE is on so a second device can reach it,
+// but suspend advertising while a pairing/switch decision is waiting on the user
+// (prevents a third device from slipping in mid-decision).
+static void refresh_advertising() {
+    if (!s_server) return;
+    NimBLEAdvertising* adv = s_server->getAdvertising();
+    bool want = s_advertising && !s_pairing_pending;
+    if (want && !adv->isAdvertising()) {
+        adv->start();
+    } else if (!want && adv->isAdvertising()) {
+        adv->stop();
+    }
 }
 
 void notify_marauder(const char* data) {
@@ -259,37 +274,72 @@ class ServerCallbacks : public NimBLEServerCallbacks {
             return;
         }
 
-        s_conn_handle = connInfo.getConnHandle();
-        stop_advertising_if_active();
-        request_power_friendly_conn_params(s_conn_handle);
+        uint16_t handle = connInfo.getConnHandle();
+        request_power_friendly_conn_params(handle);
 
         Serial.printf("[BLE] Central connected: %s\n", mac);
 
-        if (paired_is_known(mac)) {
-            s_connected = true;
-            s_pairing_pending = false;
-            Serial.println("[BLE] Device is paired, accepting connection");
+        // A decision popup is already up for another device: refuse extras.
+        if (s_pairing_pending) {
+            Serial.println("[BLE] Decision already pending, rejecting extra device");
+            pServer->disconnect(handle);
+            return;
+        }
+
+        if (!s_connected) {
+            if (paired_is_known(mac)) {
+                // Known device and nothing else connected -> connect directly.
+                s_conn_handle = handle;
+                s_connected = true;
+                Serial.println("[BLE] Device is paired, accepting connection");
+            } else {
+                // Brand-new device -> ask to pair.
+                s_pending_conn_handle = handle;
+                strncpy(s_pending_pair_mac, mac, 18);
+                s_pending_pair_mac[17] = '\0';
+                s_pending_is_known = false;
+                s_pairing_pending = true;
+                s_pairing_popup_shown = false;
+                Serial.println("[BLE] Unknown device, showing pairing prompt");
+            }
         } else {
+            // Already connected to a device: a second one wants in -> ask.
+            s_pending_conn_handle = handle;
             strncpy(s_pending_pair_mac, mac, 18);
             s_pending_pair_mac[17] = '\0';
+            s_pending_is_known = paired_is_known(mac);
             s_pairing_pending = true;
             s_pairing_popup_shown = false;
-            s_connected = false;
-            Serial.println("[BLE] Unknown device, showing pairing prompt");
+            Serial.printf("[BLE] Busy with another device, prompting to %s\n",
+                          s_pending_is_known ? "switch" : "connect+pair");
         }
+
+        refresh_advertising();
     }
 
     void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
-        (void)connInfo;
-        s_connected = false;
-        s_pairing_pending = false;
-        s_pairing_popup_shown = false;
-        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-        Serial.printf("[BLE] Central disconnected, reason=%d\n", reason);
+        (void)pServer;
+        uint16_t handle = connInfo.getConnHandle();
+        Serial.printf("[BLE] Central disconnected (handle=%u), reason=%d\n", handle, reason);
 
-        if (s_advertising && s_server) {
-            s_advertising_start_ms = millis();
-            pServer->getAdvertising()->start();
+        // The device awaiting a decision dropped before the user chose.
+        if (s_pairing_pending && handle == s_pending_conn_handle) {
+            s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            s_pairing_pending = false;
+            s_pairing_popup_shown = false;
+            s_pending_popup_cancel = true;  // let the main loop close the msgbox
+            refresh_advertising();
+            return;
+        }
+
+        // The active connection dropped.
+        if (handle == s_conn_handle) {
+            s_connected = false;
+            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            if (s_advertising && !s_pairing_pending) {
+                s_advertising_start_ms = millis();
+            }
+            refresh_advertising();
         }
     }
 };
@@ -812,10 +862,15 @@ void set_ble_on(bool on) {
         if (s_connected && s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
             s_server->disconnect(s_conn_handle);
         }
+        if (s_server && s_pending_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            s_server->disconnect(s_pending_conn_handle);
+        }
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_connected = false;
         s_pairing_pending = false;
         s_pairing_popup_shown = false;
+        if (s_pairing_mbox) s_pending_popup_cancel = true;
         Serial.println("[BLE] Advertising stopped");
     }
 }
@@ -834,12 +889,17 @@ void ble_host_shutdown() {
     if (s_connected && s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
         s_server->disconnect(s_conn_handle);
     }
+    if (s_server && s_pending_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        s_server->disconnect(s_pending_conn_handle);
+    }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
     s_advertising = false;
     s_connected = false;
     s_pairing_pending = false;
     s_pairing_popup_shown = false;
+    if (s_pairing_mbox) s_pending_popup_cancel = true;
     s_time_sync_result_pending = false;
     s_marauder_response_pending = false;
     s_pending_notification.pending = false;
@@ -893,41 +953,82 @@ void ble_host_tick() {
         s_time_sync_char->notify();
     }
 
-    // Process pending pairing popup
+    // The pending device disconnected before the user chose: drop the popup.
+    if (s_pending_popup_cancel) {
+        s_pending_popup_cancel = false;
+        if (s_pairing_mbox) {
+            lv_msgbox_close(s_pairing_mbox);
+            s_pairing_mbox = nullptr;
+        }
+    }
+
+    // Process pending pairing / device-switch popup
     if (s_pairing_pending && !s_pairing_popup_shown) {
         s_pairing_popup_shown = true;
 
         lv_obj_t* mbox = lv_msgbox_create(NULL);
-        char title[32];
-        snprintf(title, sizeof(title), "Pairing request");
-        lv_msgbox_add_title(mbox, title);
+        s_pairing_mbox = mbox;
 
-        char message[64];
-        snprintf(message, sizeof(message), "Pair with %s?", s_pending_pair_mac);
+        const char* title;
+        char message[96];
+        if (!s_connected) {
+            // Not connected to anything: pairing a new device.
+            title = "Pairing request";
+            snprintf(message, sizeof(message), "Pair with %s?", s_pending_pair_mac);
+        } else if (s_pending_is_known) {
+            // Already connected; the new device is known -> offer to switch.
+            title = "Switch device?";
+            snprintf(message, sizeof(message),
+                     "%s is paired but the watch is connected to another device. Switch?",
+                     s_pending_pair_mac);
+        } else {
+            // Already connected; the new device is unknown -> connect + pair.
+            title = "New device";
+            snprintf(message, sizeof(message),
+                     "%s wants to connect while another device is active. Connect to it?",
+                     s_pending_pair_mac);
+        }
+        lv_msgbox_add_title(mbox, title);
         lv_msgbox_add_text(mbox, message);
 
         lv_obj_t* accept_btn = lv_msgbox_add_footer_button(mbox, "Accept");
         lv_obj_add_event_cb(accept_btn, [](lv_event_t* e) {
             lv_obj_t* mbox = (lv_obj_t*)lv_event_get_user_data(e);
-            paired_add(s_pending_pair_mac);
-            paired_flush();
+            // Only save it when it's not already stored.
+            if (!s_pending_is_known) {
+                paired_add(s_pending_pair_mac);
+                paired_flush();
+            }
+            // Switching: drop the previously active link before promoting the new one.
+            if (s_connected && s_conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+                s_conn_handle != s_pending_conn_handle && s_server) {
+                s_server->disconnect(s_conn_handle);
+            }
+            s_conn_handle = s_pending_conn_handle;
+            s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_connected = true;
             s_pairing_pending = false;
+            s_pairing_popup_shown = false;
+            s_pairing_mbox = nullptr;
+            refresh_advertising();
             lv_msgbox_close(mbox);
         }, LV_EVENT_CLICKED, mbox);
 
         lv_obj_t* reject_btn = lv_msgbox_add_footer_button(mbox, "Reject");
         lv_obj_add_event_cb(reject_btn, [](lv_event_t* e) {
             lv_obj_t* mbox = (lv_obj_t*)lv_event_get_user_data(e);
-            if (s_server && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-                s_server->disconnect(s_conn_handle);
+            // Drop only the pending device; keep the current connection intact.
+            if (s_server && s_pending_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                s_server->disconnect(s_pending_conn_handle);
             }
+            s_pending_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_pairing_pending = false;
             s_pairing_popup_shown = false;
-            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-            if (s_advertising) {
+            s_pairing_mbox = nullptr;
+            if (s_advertising && !s_connected) {
                 s_advertising_start_ms = millis();
             }
+            refresh_advertising();
             lv_msgbox_close(mbox);
         }, LV_EVENT_CLICKED, mbox);
     }

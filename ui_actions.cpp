@@ -9,7 +9,6 @@
 #include "ble_host.h"
 
 extern "C" void enter_deep_sleep();
-extern "C" void disable_all_rf();
 extern "C" void sync_ntp_now();
 extern "C" void adjust_watch_brightness(int delta);
 extern "C" bool is_watch_brightness_at_max();
@@ -92,8 +91,8 @@ extern "C" void bind_manual_ui_events() {
     lv_obj_add_flag(objects.bg_settings, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.settings_ntp_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_flag(objects.no_rf_button, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_add_flag(objects.no_rf_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(objects.find_phone_button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(objects.find_phone_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.marauder_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(objects.games_button, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -111,9 +110,21 @@ extern "C" void action_go_to_deep_sleep(lv_event_t *e) {
     enter_deep_sleep();
 }
 
-extern "C" void action_disable_rf(lv_event_t *e) {
+extern "C" void action_find_phone(lv_event_t *e) {
     LV_UNUSED(e);
-    disable_all_rf();
+    if (!ble_host_is_connected()) {
+        lv_obj_t *mbox = lv_msgbox_create(NULL);
+        lv_msgbox_add_title(mbox, "Find Phone");
+        lv_msgbox_add_text(mbox, "Phone not connected");
+
+        lv_obj_t *btn = lv_msgbox_add_footer_button(mbox, "OK");
+        lv_obj_add_event_cb(btn, [](lv_event_t *ev) {
+            lv_msgbox_close((lv_obj_t *)lv_event_get_user_data(ev));
+        }, LV_EVENT_CLICKED, mbox);
+        return;
+    }
+
+    ble_host_send_command("FIND_PHONE");
 }
 
 extern "C" void action_sync_ntp(lv_event_t *e) {
