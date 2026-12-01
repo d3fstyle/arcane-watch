@@ -93,6 +93,11 @@ ffmpeg -i rec001.wav -codec:a libmp3lame -qscale:a 4 kick.mp3
 2. Add or edit a line in `/soundmachine/sounds.config`, e.g. `button_0='kick.mp3'`.
 3. Reinsert the card and open Soundmachine (config is read when the app opens).
 
+### WIP
+It has the BLE capability to connect to a mobile app. Is still in development and in early stage but I will
+ put the repo public soon. It will let uploading/downloading files between the phone and the device,
+find the phone with the button in device's main menu, and the baby monitor part.
+
 ## Credits / based on
 
 | Component | Upstream | Notes |
