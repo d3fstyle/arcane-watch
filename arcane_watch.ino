@@ -15,7 +15,7 @@
 #include <Arduino_DriveBus_Library.h>
 #include <esp_heap_caps.h>
 #include <SensorLib.h>
-#include <SensorQMI8658.hpp>
+#include <ImuDrv.hpp>
 #include "pin_config.h"
 #include <SensorRtcHelper.hpp>
 #include <XPowersLib.h>
@@ -594,9 +594,12 @@ static void init_step_counter() {
 
     Serial.printf("QMI8658 init OK (chip ID=0x%02X)\n", imu.getChipID());
 
-    // Pedometer timing is tied to accelerometer ODR (SensorLib reference: 62.5 Hz / ±2g).
-    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_2G, SensorQMI8658::ACC_ODR_62_5Hz);
-    imu.enableAccelerometer();
+    // Vendor pedometer path: ACC+GYRO @ 112 Hz (SensorLib qmi8658_pedometer example).
+    imu.setPins(IMU_INT_GPIO);
+    imu.configAccel(AccelFullScaleRange::FS_4G, 112.0f);
+    imu.configGyro(GyroFullScaleRange::FS_1000_DPS, 112.0f);
+    imu.enableAccel();
+    imu.enableGyro();
     delay(50);
 
     sw_step_counter_bind(&imu);
@@ -767,18 +770,26 @@ static void resume_display_after_sleep() {
     // If a new day started while asleep, reset the counter to zero.
     reset_step_counter_if_new_day();
 
-    // Read HW pedometer count BEFORE re-initialising the IMU,
-    // so steps taken during light sleep are not lost.
-    uint32_t pre_reset_hw = 0;
-    if (imu_ready) {
-        pre_reset_hw = sw_step_counter_get();
+    // Soft-resume: if the IMU still responds, keep HW pedometer state
+    // (full begin()/reconfig would reset the counter to 0).
+    if (imu_ready && sw_step_counter_is_ready() && imu.isPresent()) {
+        const uint32_t hw_count = sw_step_counter_get();
+        step_count = step_offset + hw_count;
+        snprintf(steps_label_text, sizeof(steps_label_text), "%lu",
+                 static_cast<unsigned long>(step_count));
+        attach_imu_interrupt();
+        Serial.printf("IMU soft-resume OK (offset=%lu, hw=%lu)\n",
+                      static_cast<unsigned long>(step_offset),
+                      static_cast<unsigned long>(hw_count));
+    } else {
+        // I2C/IMU lost during light sleep: salvage count then full re-init.
+        uint32_t pre_reset_hw = 0;
+        if (imu_ready && sw_step_counter_is_ready()) {
+            pre_reset_hw = sw_step_counter_get();
+        }
+        step_count = step_offset + pre_reset_hw;
+        init_step_counter();
     }
-    step_count = step_offset + pre_reset_hw;
-
-    // Re-initialise the IMU: light sleep can reset the I2C peripheral.
-    // This resets the HW pedometer counter to 0, so we pass step_count
-    // through step_offset (set inside init_step_counter).
-    init_step_counter();
 
     // Reset LVGL indev internal state so stale gesture/press flags
     // don't block new interactions after wake.

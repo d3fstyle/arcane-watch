@@ -1,5 +1,5 @@
 #include "step_counter_sw.h"
-#include <SensorQMI8658.hpp>
+#include <ImuDrv.hpp>
 
 static SensorQMI8658 *sensor = nullptr;
 static volatile bool interrupt_pending = false;
@@ -15,19 +15,20 @@ bool sw_step_counter_init() {
         return false;
     }
 
-    // Official SensorLib pedometer params @ ACC_ODR_62_5Hz; ped_sig_count=1 for per-step UI updates.
+    // Same thresholds as before; ped_sig_count=1 for per-step UI updates.
+    // Timing windows are sample-count based; vendor pedometer path runs ACC+GYRO @ 112 Hz.
     sensor->configPedometer(
         50,    // ped_sample_cnt
         200,   // ped_fix_peak2peak (200 mg)
         100,   // ped_fix_peak (100 mg)
-        200,   // ped_time_up (~3.2 s @ 62.5 Hz)
-        20,    // ped_time_low (~320 ms @ 62.5 Hz)
+        200,   // ped_time_up
+        20,    // ped_time_low
         10,    // ped_time_cnt_entry
         0,     // ped_fix_precision
         1      // ped_sig_count — update register every step
     );
 
-    pedometer_ready = sensor->enablePedometer(SensorQMI8658::INTERRUPT_PIN_1);
+    pedometer_ready = sensor->enablePedometer(SensorQMI8658::IntPin::PIN1);
     interrupt_pending = false;
     return pedometer_ready;
 }
@@ -40,7 +41,7 @@ void sw_step_counter_reset() {
     if (!sensor || !pedometer_ready) {
         return;
     }
-    sensor->clearPedometerCounter();
+    sensor->resetStepCount();
 }
 
 void sw_step_counter_on_interrupt() {
@@ -56,5 +57,5 @@ uint32_t sw_step_counter_get() {
         interrupt_pending = false;
     }
     sensor->update();
-    return sensor->getPedometerCounter();
+    return sensor->getStepCount();
 }

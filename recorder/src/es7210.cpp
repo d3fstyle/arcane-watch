@@ -32,18 +32,22 @@ bool es7210_init(void) {
         {0x09, 0x13},
         {0x0A, 0x13},
         {0x10, 0x00},
-        {0x11, 0x32},
+        // SDP: 16-bit word, standard I2S, normal LRCK polarity (matches ESP32 16-bit STD slots).
+        {0x11, 0x60},
         {0x12, 0x01},
         {0x13, 0x00},
         {0x40, 0x33},
         {0x41, 0x70},
         {0x42, 0x70},
-        // bit4=select MIC, bits[3:0]=PGA. 14 = +37.5 dB (max valid; 0xF is out of range).
-        {0x43, 0x1E},
-        {0x44, 0x1E},
+        // bit4=select MIC, bits[3:0]=PGA. 8 = +24 dB (headroom vs max 37.5).
+        {0x43, 0x18},
+        {0x44, 0x18},
         {0x47, 0x08},
         {0x48, 0x08},
-        {0x4B, 0x10},
+        // 0x00 = PGA1+PGA2 and ADC1/2 powered (0x10 would PDN_PGA1).
+        {0x4B, 0x00},
+        // Explicit ALC off for ADC12/ADC34.
+        {0x16, 0x00},
         {0x18, 0x00},
         {0x19, 0x00},
     };

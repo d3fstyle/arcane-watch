@@ -6,18 +6,14 @@
 #include <SPI.h>
 #include <SD.h>
 #include <ESP_I2S.h>
-#include <Wire.h>
 
 #include "../../ui/ui.h"
 #include "../../ui/screens.h"
 #include "../ui/recorder_ui.h"
 #include "../../pin_config.h"
 #include "../../i2s_audio_player.h"
-#include "es8311.h"
 #include "es7210.h"
 #include "recorder_audio_analysis.h"
-
-#define ES8311_I2C_NUM 0
 
 #define REC_SAMPLE_RATE 16000
 #define REC_BITS_PER_SAMPLE 16
@@ -27,7 +23,6 @@
 static SPIClass sd_spi(HSPI);
 static bool sd_ready = false;
 static I2SClass recorder_i2s;
-static es8311_handle_t recorder_codec = nullptr;
 static bool recorder_audio_ready = false;
 
 static bool init_sd_card() {
@@ -74,6 +69,9 @@ bool recorder_audio_init() {
     }
     delay(50);
 
+    // Mic path is ES7210 only. Do NOT touch ES8311 here: its IDF i2c driver
+    // conflicts with Arduino Wire used by the touch controller and floods
+    // ESP_ERR_INVALID_STATE on the shared bus.
     if (!es7210_init()) {
         recorder_i2s.end();
         audio_player_resume_i2s();
@@ -81,52 +79,6 @@ bool recorder_audio_init() {
     }
     delay(50);
 
-    if (!recorder_codec) {
-        recorder_codec = es8311_create(ES8311_I2C_NUM, ES8311_ADDRRES_0);
-        if (!recorder_codec) {
-            Serial.println("[Recorder] ES8311 create failed");
-            recorder_i2s.end();
-            audio_player_resume_i2s();
-            return false;
-        }
-    }
-
-    const es8311_clock_config_t clk = {
-        .mclk_inverted = false,
-        .sclk_inverted = false,
-        .mclk_from_mclk_pin = true,
-        .mclk_frequency = REC_SAMPLE_RATE * 256,
-        .sample_frequency = REC_SAMPLE_RATE,
-    };
-
-    esp_err_t err = es8311_init(recorder_codec, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
-    if (err != ESP_OK) {
-        Serial.printf("[Recorder] ES8311 init failed: %d\n", (int)err);
-        recorder_i2s.end();
-        audio_player_resume_i2s();
-        return false;
-    }
-    err = es8311_sample_frequency_config(recorder_codec, clk.mclk_frequency, clk.sample_frequency);
-    if (err != ESP_OK) {
-        Serial.printf("[Recorder] ES8311 sample rate failed: %d\n", (int)err);
-        recorder_i2s.end();
-        audio_player_resume_i2s();
-        return false;
-    }
-    err = es8311_microphone_config(recorder_codec, false);
-    if (err != ESP_OK) {
-        Serial.printf("[Recorder] ES8311 mic config failed: %d\n", (int)err);
-        recorder_i2s.end();
-        audio_player_resume_i2s();
-        return false;
-    }
-    err = es8311_microphone_gain_set(recorder_codec, ES8311_MIC_GAIN_24DB);
-    if (err != ESP_OK) {
-        Serial.printf("[Recorder] ES8311 mic gain failed: %d\n", (int)err);
-        recorder_i2s.end();
-        audio_player_resume_i2s();
-        return false;
-    }
     recorder_audio_ready = true;
     Serial.println("[Recorder] Audio init OK (ES7210 + I2S RX)");
     return true;
@@ -193,7 +145,7 @@ int find_next_file_number() {
 }
 
 void update_live_ui(uint32_t now_ms) {
-    if (now_ms - app.last_ui_update_ms < 50) {
+    if (now_ms - app.last_ui_update_ms < 20) {
         return;
     }
     app.last_ui_update_ms = now_ms;

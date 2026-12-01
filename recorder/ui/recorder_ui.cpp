@@ -12,6 +12,35 @@ constexpr lv_coord_t kBottomSafeInset = 56;
 constexpr lv_coord_t kSpectrumHeight = 200;
 constexpr int kSpectrumBarCount = RECORDER_SPECTRUM_BARS;
 
+lv_color_t rainbow_color(int index, int count) {
+    if (count <= 1) {
+        return lv_color_hex(0xff0000);
+    }
+    // Red -> orange -> yellow -> green -> blue -> violet across bars (low→high freq).
+    const float t = (float)index / (float)(count - 1);
+    const float hue = t * 270.0f;
+    return lv_color_hsv_to_rgb((uint16_t)(hue + 0.5f), 100, 100);
+}
+
+void spectrum_draw_event(lv_event_t *event) {
+    lv_draw_task_t *draw_task = lv_event_get_draw_task(event);
+    lv_draw_dsc_base_t *base_dsc = (lv_draw_dsc_base_t *)lv_draw_task_get_draw_dsc(draw_task);
+    if (!base_dsc || base_dsc->part != LV_PART_ITEMS) {
+        return;
+    }
+
+    lv_draw_fill_dsc_t *fill_dsc = lv_draw_task_get_fill_dsc(draw_task);
+    if (!fill_dsc) {
+        return;
+    }
+
+    const int index = (int)base_dsc->id2;
+    if (index < 0 || index >= kSpectrumBarCount) {
+        return;
+    }
+    fill_dsc->color = rainbow_color(index, kSpectrumBarCount);
+}
+
 lv_obj_t *create_recorder_button(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,
                                  const char *text, uint32_t color, lv_obj_t **label_out) {
     lv_obj_t *button = lv_button_create(parent);
@@ -100,11 +129,14 @@ void recorder_ui_create(RecorderUiRefs *ui) {
     lv_obj_set_style_border_width(ui->spectrum_chart, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_radius(ui->spectrum_chart, 12, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_line_width(ui->spectrum_chart, 0, LV_PART_ITEMS | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_column(ui->spectrum_chart, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_clear_flag(ui->spectrum_chart, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(ui->spectrum_chart, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+    lv_obj_add_event_cb(ui->spectrum_chart, spectrum_draw_event, LV_EVENT_DRAW_TASK_ADDED, nullptr);
 
     ui->spectrum_series = lv_chart_add_series(
         ui->spectrum_chart,
-        lv_color_hex(RECORDER_COLOR_ACCENT),
+        lv_color_hex(0xff0000),
         LV_CHART_AXIS_PRIMARY_Y);
     if (ui->spectrum_series) {
         int32_t zero_values[kSpectrumBarCount] = {};
@@ -132,8 +164,12 @@ void recorder_ui_update_meter(RecorderUiRefs *ui, float db, uint8_t bar_pct) {
 
     char buf[16];
     snprintf(buf, sizeof(buf), "%.0f dB", db);
-    lv_label_set_text(ui->level_label, buf);
-    lv_bar_set_value(ui->level_bar, bar_pct, LV_ANIM_OFF);
+    if (strcmp(lv_label_get_text(ui->level_label), buf) != 0) {
+        lv_label_set_text(ui->level_label, buf);
+    }
+    if (lv_bar_get_value(ui->level_bar) != bar_pct) {
+        lv_bar_set_value(ui->level_bar, bar_pct, LV_ANIM_OFF);
+    }
 
     const uint32_t color = bar_pct >= 85 ? RECORDER_COLOR_RECORDING : RECORDER_COLOR_ACCENT;
     lv_obj_set_style_bg_color(ui->level_bar, lv_color_hex(color), LV_PART_INDICATOR | LV_STATE_DEFAULT);
