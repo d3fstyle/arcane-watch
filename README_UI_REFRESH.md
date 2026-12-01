@@ -3,7 +3,7 @@ UI refresh flow:
 1. Export from EEZ Studio.
 2. Replace the whole `ui/` folder.
 3. Run `bash refresh_ui.sh`.
-4. Compile.
+4. Compile with PlatformIO: `./pio-env.sh run` (see [README.md](README.md)).
 
 What stays manual and should not be replaced:
 

@@ -32,6 +32,7 @@
 #include "step_counter_sw.h"
 #include "ble_host.h"
 #include "display_access.h"
+#include "power_mgmt.h"
 
 static uint32_t screen_width;
 static uint32_t screen_height;
@@ -47,6 +48,7 @@ static uint32_t last_rtc_sync_ms = 0;
 static uint32_t last_user_activity_ms = 0;
 static bool light_sleep_pending = false;
 static bool display_sleep_active = false;
+static bool display_needs_full_resume = false;
 static bool touch_state_needs_reset = false;
 static esp_sleep_wakeup_cause_t boot_wakeup_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 
@@ -68,9 +70,11 @@ static const char *madrid_tz = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr uint32_t light_sleep_idle_ms = 10000;
 static constexpr uint32_t wifi_connect_timeout_ms = 15000;
 static constexpr uint32_t ntp_sync_timeout_ms = 15000;
+static constexpr uint32_t double_tap_window_ms = 450;
 static constexpr uint8_t min_watch_brightness = 32;
 static constexpr uint8_t max_watch_brightness = 255;
 static constexpr uint8_t default_watch_brightness = 160;
+static uint32_t first_idle_tap_ms = 0;
 
 static char battery_level_text[16] = "--";
 static char watch_time_text[16] = "--:--";
@@ -143,17 +147,61 @@ static void attach_imu_interrupt() {
     attachInterrupt(digitalPinToInterrupt(IMU_INT_GPIO), imu_interrupt_handler, CHANGE);
 }
 
+static void resume_display_after_sleep();
+
+static void configure_touch_active() {
+    // Keep gesture-ID mode OFF while the UI is interactive: on FT3168 it
+    // steals/breaks normal finger coordinate reporting.
+    touch->IIC_Write_Device_State(
+        Arduino_IIC_Touch::Device::TOUCH_GESTUREID_MODE,
+        Arduino_IIC_Touch::Device_State::TOUCH_DEVICE_OFF);
+    touch->IIC_Write_Device_State(
+        Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
+        Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+}
+
+static bool consume_display_wake_touch() {
+    if (!touch->IIC_Interrupt_Flag) {
+        return false;
+    }
+    touch->IIC_Interrupt_Flag = false;
+
+    // Software double-tap: two IRQs within the window (safe with monitor mode).
+    const uint32_t now = millis();
+    if (first_idle_tap_ms != 0 && (now - first_idle_tap_ms) <= double_tap_window_ms) {
+        first_idle_tap_ms = 0;
+        return true;
+    }
+    first_idle_tap_ms = now;
+    return false;
+}
+
 static void mark_user_activity() {
     last_user_activity_ms = millis();
     light_sleep_pending = false;
-    if (display_sleep_active) {
-        display_sleep_active = false;
-        gfx->displayOn();
-        if (display) {
-            lv_obj_invalidate(lv_scr_act());
-            lv_refr_now(display);
-        }
+    first_idle_tap_ms = 0;
+    if (!display_sleep_active) {
+        power_mgmt_set_display_awake(true);
+        return;
     }
+
+    display_sleep_active = false;
+    power_mgmt_set_display_awake(true);
+    if (display_needs_full_resume) {
+        display_needs_full_resume = false;
+        resume_display_after_sleep();
+        return;
+    }
+
+    gfx->displayOn();
+    if (display) {
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(display);
+    }
+}
+
+static void ble_request_ui_wake() {
+    mark_user_activity();
 }
 
 static void apply_watch_brightness(uint8_t brightness) {
@@ -228,9 +276,12 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
     }
 
     if (touch->IIC_Interrupt_Flag) {
-        touch->IIC_Interrupt_Flag = false;
         if (display_sleep_active) {
-            mark_user_activity();
+            if (consume_display_wake_touch()) {
+                mark_user_activity();
+            }
+        } else {
+            touch->IIC_Interrupt_Flag = false;
         }
     }
 
@@ -707,9 +758,7 @@ static void resume_display_after_sleep() {
     // peripheral and leave the FT3168 in an unknown state.
     reset_touch_controller();
     touch->begin();
-    touch->IIC_Write_Device_State(
-        Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
-        Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+    configure_touch_active();
     touch->IIC_Interrupt_Flag = false;
     reset_touch_state();
 
@@ -745,62 +794,101 @@ static void resume_display_after_sleep() {
     }
 }
 
-static void enter_display_sleep_only() {
-    if (display_sleep_active) {
-        return;
+static bool sleep_blocked_by_active_work() {
+    if (audio_player_is_playing()) {
+        return true;
     }
-    display_sleep_active = true;
-    Serial.println("Display sleep (BLE active)");
-    suspend_display_for_sleep();
+    if (recorder_app_is_active()) {
+        return true;
+    }
+    if (ble_host_is_pairing_pending() || ble_host_file_busy()) {
+        return true;
+    }
+    if (marauder_app_is_busy()) {
+        return true;
+    }
+    if (babymonitor_app_is_active()) {
+        return true;
+    }
+    if (ble_host_has_pending_ui()) {
+        return true;
+    }
+    return false;
+}
+
+static bool should_wake_display_after_sleep() {
+    if (ble_host_has_pending_ui()) {
+        return true;
+    }
+    if (consume_display_wake_touch()) {
+        return true;
+    }
+    return false;
 }
 
 static void enter_light_sleep_if_idle() {
-    if (millis() - last_user_activity_ms < light_sleep_idle_ms || light_sleep_pending) {
+    const bool busy = sleep_blocked_by_active_work();
+    power_mgmt_set_work_busy(busy);
+    if (busy) {
         return;
     }
 
-    if (audio_player_is_playing()) {
+    if (millis() - last_user_activity_ms < light_sleep_idle_ms) {
         return;
     }
 
-    if (recorder_app_is_active()) {
+    if (!display_sleep_active) {
+        display_sleep_active = true;
+        Serial.printf(
+            "Entering idle display-off (auto_pm=%d ble=%d)\n",
+            power_mgmt_auto_light_sleep_ready() ? 1 : 0,
+            ble_host_needs_bt_wakeup() ? 1 : 0);
+        suspend_display_for_sleep();
+        power_mgmt_set_display_awake(false);
+        power_mgmt_enable_touch_wakeup(TP_INT);
+        delay(20);
+    }
+
+    // Preferred path: FreeRTOS tickless + BLE modem sleep keep the link alive.
+    if (power_mgmt_auto_light_sleep_ready()) {
         return;
     }
 
-    if (ble_host_is_pairing_pending() || ble_host_file_busy()) {
-        return;
-    }
-
-    if (marauder_app_is_busy()) {
-        return;
-    }
-
-    if (babymonitor_app_is_active()) {
-        return;
-    }
-
-    // BLE radio events wake the CPU immediately from light sleep, causing a
-    // display off/on loop. Keep the link alive but only turn off the panel.
+    // Without PM/modem-sleep, never call esp_light_sleep_start() while BLE needs
+    // the radio — that drops/misses notifications. Keep panel off, CPU awake.
     if (ble_host_needs_bt_wakeup()) {
-        enter_display_sleep_only();
         return;
     }
 
+    // BLE inactive: manual light sleep is safe.
+    if (light_sleep_pending) {
+        return;
+    }
     light_sleep_pending = true;
-    display_sleep_active = false;
-    Serial.println("Entering light sleep");
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     gpio_wakeup_enable(static_cast<gpio_num_t>(TP_INT), GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
 
-    suspend_display_for_sleep();
-    delay(20);
     esp_light_sleep_start();
 
-    resume_display_after_sleep();
-    Serial.printf("Woke from light sleep, cause=%d\n", esp_sleep_get_wakeup_cause());
-    mark_user_activity();
+    const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    Serial.printf("Woke from light sleep, cause=%d\n", cause);
+
+    if (should_wake_display_after_sleep()) {
+        display_needs_full_resume = false;
+        display_sleep_active = false;
+        power_mgmt_set_display_awake(true);
+        resume_display_after_sleep();
+        last_user_activity_ms = millis();
+        light_sleep_pending = false;
+        return;
+    }
+
+    // Radio-only / single-tap wake: keep the panel off and allow another cycle.
+    light_sleep_pending = false;
+    display_sleep_active = true;
+    display_needs_full_resume = true;
 }
 
 extern "C" void enter_deep_sleep() {
@@ -975,9 +1063,9 @@ void setup() {
         delay(1000);
     }
 
-    touch->IIC_Write_Device_State(
-        Arduino_IIC_Touch::Device::TOUCH_POWER_MODE,
-        Arduino_IIC_Touch::Device_Mode::TOUCH_POWER_MONITOR);
+    configure_touch_active();
+    power_mgmt_init();
+    power_mgmt_enable_touch_wakeup(TP_INT);
 
     lv_init();
     lv_tick_set_cb(lv_tick_millis);
@@ -1026,6 +1114,7 @@ void setup() {
     babymonitor_app_init();
     audio_player_init();
     ble_host_init();
+    ble_host_set_ui_wake_callback(ble_request_ui_wake);
 
     {
         Preferences prefs;
@@ -1079,11 +1168,26 @@ void loop() {
 
   periodic_rtc_sync();
   process_time_sync_from_wifi();
+  ble_host_tick();
+
+  if (display_sleep_active) {
+      // Panel off: keep BLE/time alive, skip LVGL and app UI work.
+      // Wake display only on double-tap or pending BLE UI (handled via callback).
+      if (consume_display_wake_touch()) {
+          mark_user_activity();
+      } else if (ble_host_has_pending_ui()) {
+          mark_user_activity();
+      }
+      enter_light_sleep_if_idle();
+      // Longer delay lets tickless idle / modem sleep actually enter.
+      delay(power_mgmt_auto_light_sleep_ready() ? 50 : 20);
+      return;
+  }
+
   update_step_count();
   ui_tick();
   games_app_tick();
   marauder_app_tick();
-  ble_host_tick();
   apps_app_tick();
   recorder_app_tick();
   soundmachine_app_tick();

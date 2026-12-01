@@ -16,6 +16,10 @@ bool ble_host_is_connected();
 bool ble_host_is_advertising();
 bool ble_host_is_pairing_pending();
 bool ble_host_needs_bt_wakeup();
+/** True when BLE has UI work that should wake the display (notif, pairing). */
+bool ble_host_has_pending_ui();
+/** Register a callback invoked from the main loop when UI should wake. */
+void ble_host_set_ui_wake_callback(void (*callback)(void));
 void set_ble_on(bool on);
 void ble_host_shutdown();
 void ble_host_restart();

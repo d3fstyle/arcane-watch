@@ -1,0 +1,29 @@
+# PlatformIO build / tooling (local only)
+.pio/
+.pio-venv/
+.pio-venv312/
+.platformio-home/
+
+# pioarduino HybridCompile leftovers (custom_sdkconfig attempts)
+.dummy/
+managed_components/
+dependencies.lock
+CMakeLists.txt
+sdkconfig
+sdkconfig.defaults
+sdkconfig.*
+!sdkconfig.pm.example
+sdkconfig.old
+
+# Editor / clangd
+.clangd/
+.cache/
+compile_commands.json
+
+# Build artifacts
+*.bin
+*.elf
+*.map
+*.hex
+*.pyc
+__pycache__/

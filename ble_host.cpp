@@ -28,11 +28,15 @@ static const char* kFileDataUUID       = FILE_DATA_CHAR_UUID;
 static const char* kPairedFilePath = "/bluetooth/paired_devices.cfg";
 static constexpr size_t kMaxPaired = 16;
 static constexpr uint32_t kAdvertisingTimeoutMs = 300000; // 5 min
-// Connection interval units are 1.25 ms (80 = 100 ms, 160 = 200 ms).
-static constexpr uint16_t kConnIntervalMin = 80;
-static constexpr uint16_t kConnIntervalMax = 160;
-static constexpr uint16_t kConnLatency = 4;
-static constexpr uint16_t kConnTimeout = 500; // 5 s
+// Connection interval units are 1.25 ms (160 = 200 ms, 320 = 400 ms).
+// Higher latency lets the watch sleep through empty connection events.
+static constexpr uint16_t kConnIntervalMin = 160;
+static constexpr uint16_t kConnIntervalMax = 320;
+static constexpr uint16_t kConnLatency = 15;
+static constexpr uint16_t kConnTimeout = 700; // 7 s (> (1+latency)*maxInterval)
+// Advertising interval units are 0.625 ms (800 = 500 ms, 1600 = 1000 ms).
+static constexpr uint16_t kAdvIntervalMin = 800;
+static constexpr uint16_t kAdvIntervalMax = 1600;
 
 namespace {
 
@@ -76,6 +80,14 @@ struct PendingNotification {
     bool pending;
 };
 PendingNotification s_pending_notification = {};
+static bool s_notification_ack_pending = false;
+static void (*s_ui_wake_callback)(void) = nullptr;
+
+static void request_ui_wake() {
+    if (s_ui_wake_callback) {
+        s_ui_wake_callback();
+    }
+}
 
 // Pending marauder response
 char s_pending_marauder_response[512];
@@ -452,6 +464,7 @@ class NotificationCallbacks : public NimBLECharacteristicCallbacks {
         }
 
         s_pending_notification.pending = true;
+        s_notification_ack_pending = true;
         Serial.printf("[BLE] Notification parsed — app='%s' title='%s' text='%s'\n",
                       s_pending_notification.app,
                       s_pending_notification.title,
@@ -782,7 +795,7 @@ void ensure_ble_initialized() {
 
     s_notification_char = s_service->createCharacteristic(
         NimBLEUUID(kNotificationUUID),
-        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::INDICATE
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY
     );
     s_notification_char->setCallbacks(new NotificationCallbacks());
 
@@ -818,8 +831,8 @@ void ensure_ble_initialized() {
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->addServiceUUID(s_service->getUUID());
     adv->enableScanResponse(true);
-    adv->setMinInterval(160);  // 100 ms (unit: 0.625 ms)
-    adv->setMaxInterval(320);  // 200 ms
+    adv->setMinInterval(kAdvIntervalMin);
+    adv->setMaxInterval(kAdvIntervalMax);
     adv->setName(kDeviceName);
     adv->setAppearance(64);  // Generic Watch
 
@@ -903,6 +916,7 @@ void ble_host_shutdown() {
     s_time_sync_result_pending = false;
     s_marauder_response_pending = false;
     s_pending_notification.pending = false;
+    s_notification_ack_pending = false;
     if (s_upload_in_progress) {
         s_upload_file.close();
         s_upload_in_progress = false;
@@ -965,6 +979,7 @@ void ble_host_tick() {
     // Process pending pairing / device-switch popup
     if (s_pairing_pending && !s_pairing_popup_shown) {
         s_pairing_popup_shown = true;
+        request_ui_wake();
 
         lv_obj_t* mbox = lv_msgbox_create(NULL);
         s_pairing_mbox = mbox;
@@ -1033,6 +1048,14 @@ void ble_host_tick() {
         }, LV_EVENT_CLICKED, mbox);
     }
 
+    // ACK notification writes so the phone can confirm delivery.
+    if (s_notification_ack_pending && s_connected && s_notification_char) {
+        s_notification_ack_pending = false;
+        uint8_t ack = 0x01;
+        s_notification_char->setValue(&ack, 1);
+        s_notification_char->notify();
+    }
+
     // Process pending notification popup (snap data to locals to avoid race with onWrite)
     if (s_pending_notification.pending) {
         char title[64];
@@ -1042,6 +1065,7 @@ void ble_host_tick() {
         s_pending_notification.pending = false;
 
         Serial.printf("[BLE] Showing notification — title='%s' text='%s'\n", title, text);
+        request_ui_wake();
 
         lv_obj_t* mbox = lv_msgbox_create(NULL);
         if (strlen(title) > 0) {
@@ -1111,6 +1135,16 @@ bool ble_host_is_pairing_pending() {
 
 bool ble_host_needs_bt_wakeup() {
     return s_advertising || s_connected;
+}
+
+bool ble_host_has_pending_ui() {
+    return s_pending_notification.pending ||
+           s_pairing_pending ||
+           s_notification_ack_pending;
+}
+
+void ble_host_set_ui_wake_callback(void (*callback)(void)) {
+    s_ui_wake_callback = callback;
 }
 
 void ble_host_send_command(const char* cmd) {
