@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define RECORDER_SPECTRUM_BARS 24
-#define RECORDER_FFT_SIZE 256
+#define RECORDER_FFT_SIZE 512
 
 void recorder_audio_analysis_reset(void);
 void recorder_audio_analysis_feed(const int16_t *samples, size_t sample_count);

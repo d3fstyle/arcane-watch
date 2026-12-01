@@ -9,10 +9,16 @@ namespace {
 constexpr uint32_t kSampleRate = 16000;
 constexpr float kDbfsMin = -60.0f;
 constexpr float kDbfsMax = 0.0f;
-constexpr float kSplOffset = 94.0f;
+// Approximate SPL: 0 dBFS ≈ 94 dB SPL at 0 dB mic gain (uncalibrated).
+// ES7210 MIC PGA is programmed for +37.5 dB (reg 0x43/0x44 = select|14).
+constexpr float kSplRefAt0dBGain = 94.0f;
+constexpr float kEs7210PgaGainDb = 37.5f;
+constexpr float kSplOffset = kSplRefAt0dBGain - kEs7210PgaGainDb;
 constexpr float kSplDisplayMin = 30.0f;
 constexpr float kSplDisplayMax = 120.0f;
-constexpr float kSpecPeakThreshold = 1e-6f;
+// Absolute spectrum scale in dBFS (mean band magnitude), not peak-relative.
+constexpr float kSpecDbMin = -70.0f;
+constexpr float kSpecDbMax = -10.0f;
 constexpr float kLevelEmaAlpha = 0.15f;
 constexpr float kBarEmaAlpha = 0.35f;
 constexpr uint32_t kFftIntervalMs = 50;
@@ -20,6 +26,7 @@ constexpr uint32_t kFftIntervalMs = 50;
 float fft_real[RECORDER_FFT_SIZE];
 float fft_imag[RECORDER_FFT_SIZE];
 float hann_window[RECORDER_FFT_SIZE];
+float hann_window_sum = 0.0f;
 float ring_buffer[RECORDER_FFT_SIZE];
 size_t ring_write = 0;
 bool ring_full = false;
@@ -28,8 +35,8 @@ float smoothed_dbfs = kDbfsMin;
 float smoothed_bars[RECORDER_SPECTRUM_BARS] = {};
 uint8_t spectrum_bars[RECORDER_SPECTRUM_BARS] = {};
 
-uint8_t bar_bin_low[RECORDER_SPECTRUM_BARS];
-uint8_t bar_bin_high[RECORDER_SPECTRUM_BARS];
+uint16_t bar_bin_low[RECORDER_SPECTRUM_BARS];
+uint16_t bar_bin_high[RECORDER_SPECTRUM_BARS];
 
 uint32_t last_fft_ms = 0;
 bool windows_ready = false;
@@ -39,31 +46,63 @@ void init_windows_and_bins() {
         return;
     }
 
+    hann_window_sum = 0.0f;
     for (int i = 0; i < RECORDER_FFT_SIZE; ++i) {
         hann_window[i] = 0.5f * (1.0f - cosf(2.0f * PI * (float)i / (float)(RECORDER_FFT_SIZE - 1)));
+        hann_window_sum += hann_window[i];
+    }
+    if (hann_window_sum < 1.0f) {
+        hann_window_sum = (float)RECORDER_FFT_SIZE;
     }
 
     const float f_min = 80.0f;
     const float f_max = 7500.0f;
     const float bin_hz = (float)kSampleRate / (float)RECORDER_FFT_SIZE;
     const float log_ratio = logf(f_max / f_min);
+    const int max_bin = (RECORDER_FFT_SIZE / 2) - 1;
+
+    int edges[RECORDER_SPECTRUM_BARS + 1];
+    for (int b = 0; b <= RECORDER_SPECTRUM_BARS; ++b) {
+        const float freq = f_min * expf(log_ratio * (float)b / (float)RECORDER_SPECTRUM_BARS);
+        int edge = (int)lroundf(freq / bin_hz);
+        if (edge < 1) {
+            edge = 1;
+        }
+        if (edge > max_bin + 1) {
+            edge = max_bin + 1;
+        }
+        edges[b] = edge;
+    }
+
+    // Force strictly increasing exclusive edges so bars never share bins.
+    for (int b = 1; b <= RECORDER_SPECTRUM_BARS; ++b) {
+        if (edges[b] <= edges[b - 1]) {
+            edges[b] = edges[b - 1] + 1;
+        }
+    }
+    if (edges[RECORDER_SPECTRUM_BARS] > max_bin + 1) {
+        edges[RECORDER_SPECTRUM_BARS] = max_bin + 1;
+        for (int b = RECORDER_SPECTRUM_BARS - 1; b >= 0; --b) {
+            if (edges[b] >= edges[b + 1]) {
+                edges[b] = edges[b + 1] - 1;
+            }
+            if (edges[b] < 1) {
+                edges[b] = 1;
+            }
+        }
+    }
 
     for (int b = 0; b < RECORDER_SPECTRUM_BARS; ++b) {
-        const float f_low = f_min * expf(log_ratio * (float)b / (float)RECORDER_SPECTRUM_BARS);
-        const float f_high = f_min * expf(log_ratio * (float)(b + 1) / (float)RECORDER_SPECTRUM_BARS);
-        int bin_low = (int)floorf(f_low / bin_hz);
-        int bin_high = (int)ceilf(f_high / bin_hz);
-        if (bin_low < 1) {
-            bin_low = 1;
-        }
-        if (bin_high > (RECORDER_FFT_SIZE / 2) - 1) {
-            bin_high = (RECORDER_FFT_SIZE / 2) - 1;
-        }
+        int bin_low = edges[b];
+        int bin_high = edges[b + 1] - 1;
         if (bin_high < bin_low) {
             bin_high = bin_low;
         }
-        bar_bin_low[b] = (uint8_t)bin_low;
-        bar_bin_high[b] = (uint8_t)bin_high;
+        if (bin_high > max_bin) {
+            bin_high = max_bin;
+        }
+        bar_bin_low[b] = (uint16_t)bin_low;
+        bar_bin_high[b] = (uint16_t)bin_high;
     }
 
     windows_ready = true;
@@ -125,6 +164,17 @@ void push_mono_sample(float sample) {
     }
 }
 
+float band_db_to_bar_pct(float band_db) {
+    const float norm = (band_db - kSpecDbMin) / (kSpecDbMax - kSpecDbMin);
+    if (norm <= 0.0f) {
+        return 0.0f;
+    }
+    if (norm >= 1.0f) {
+        return 100.0f;
+    }
+    return norm * 100.0f;
+}
+
 void compute_spectrum() {
     size_t start = ring_full ? ring_write : 0;
     const size_t count = ring_full ? RECORDER_FFT_SIZE : ring_write;
@@ -132,27 +182,41 @@ void compute_spectrum() {
         return;
     }
 
+    float mean = 0.0f;
     for (int i = 0; i < RECORDER_FFT_SIZE; ++i) {
         const size_t idx = (start + (size_t)i) % RECORDER_FFT_SIZE;
-        fft_real[i] = ring_buffer[idx] * hann_window[i];
+        mean += ring_buffer[idx];
+    }
+    mean /= (float)RECORDER_FFT_SIZE;
+
+    for (int i = 0; i < RECORDER_FFT_SIZE; ++i) {
+        const size_t idx = (start + (size_t)i) % RECORDER_FFT_SIZE;
+        fft_real[i] = (ring_buffer[idx] - mean) * hann_window[i];
         fft_imag[i] = 0.0f;
     }
 
     fft_inplace(fft_real, fft_imag, RECORDER_FFT_SIZE);
 
-    float band_linear[RECORDER_SPECTRUM_BARS];
-    float peak = 0.0f;
+    // Coherent gain of Hann window → approximate peak-normalized bin magnitude.
+    const float mag_scale = 2.0f / hann_window_sum;
+    float band_db[RECORDER_SPECTRUM_BARS];
+    float peak_db = kSpecDbMin;
 
     for (int b = 0; b < RECORDER_SPECTRUM_BARS; ++b) {
-        float sum_sq = 0.0f;
-        for (int bin = bar_bin_low[b]; bin <= bar_bin_high[b]; ++bin) {
-            const float re = fft_real[bin];
-            const float im = fft_imag[bin];
-            sum_sq += re * re + im * im;
+        float sum_power = 0.0f;
+        const int bin_low = (int)bar_bin_low[b];
+        const int bin_high = (int)bar_bin_high[b];
+        const int n_bins = bin_high - bin_low + 1;
+        for (int bin = bin_low; bin <= bin_high; ++bin) {
+            const float re = fft_real[bin] * mag_scale;
+            const float im = fft_imag[bin] * mag_scale;
+            sum_power += re * re + im * im;
         }
-        band_linear[b] = sqrtf(sum_sq);
-        if (band_linear[b] > peak) {
-            peak = band_linear[b];
+        const float mean_power = sum_power / (float)n_bins;
+        const float db = 10.0f * log10f(mean_power + 1e-12f);
+        band_db[b] = db;
+        if (db > peak_db) {
+            peak_db = db;
         }
     }
 
@@ -160,11 +224,7 @@ void compute_spectrum() {
     uint8_t max_bar = 0;
 
     for (int b = 0; b < RECORDER_SPECTRUM_BARS; ++b) {
-        float target = 0.0f;
-        if (peak > kSpecPeakThreshold) {
-            target = 100.0f * band_linear[b] / peak;
-            target = sqrtf(target / 100.0f) * 100.0f;
-        }
+        float target = band_db_to_bar_pct(band_db[b]);
         smoothed_bars[b] += kBarEmaAlpha * (target - smoothed_bars[b]);
         if (smoothed_bars[b] < 0.0f) {
             smoothed_bars[b] = 0.0f;
@@ -172,7 +232,7 @@ void compute_spectrum() {
         if (smoothed_bars[b] > 100.0f) {
             smoothed_bars[b] = 100.0f;
         }
-        spectrum_bars[b] = (uint8_t)smoothed_bars[b];
+        spectrum_bars[b] = (uint8_t)(smoothed_bars[b] + 0.5f);
         if (spectrum_bars[b] > max_bar) {
             max_bar = spectrum_bars[b];
         }
@@ -180,7 +240,7 @@ void compute_spectrum() {
 
     const uint32_t now_ms = millis();
     if (now_ms - last_debug_ms >= 1000) {
-        Serial.printf("[Recorder] spectrum peak=%.6f max_bar=%u\n", peak, (unsigned)max_bar);
+        Serial.printf("[Recorder] spectrum peak_db=%.1f max_bar=%u\n", peak_db, (unsigned)max_bar);
         last_debug_ms = now_ms;
     }
 }
@@ -226,6 +286,7 @@ void recorder_audio_analysis_feed(const int16_t *samples, size_t sample_count) {
 
     init_windows_and_bins();
 
+    double sum = 0.0;
     double sum_sq = 0.0;
     size_t mono_count = 0;
 
@@ -233,13 +294,20 @@ void recorder_audio_analysis_feed(const int16_t *samples, size_t sample_count) {
         // Waveshare watch routes microphones to the ES7210 right slot.
         const int16_t mic_sample = samples[i + 1];
         const float mono = (float)mic_sample / 32768.0f;
-        sum_sq += (double)mono * (double)mono;
+        sum += (double)mono;
         ++mono_count;
         push_mono_sample(mono);
     }
 
     if (mono_count == 0) {
         return;
+    }
+
+    const double mean = sum / (double)mono_count;
+    for (size_t i = 0; i + 1 < sample_count; i += 2) {
+        const float mono = (float)samples[i + 1] / 32768.0f;
+        const double centered = (double)mono - mean;
+        sum_sq += centered * centered;
     }
 
     const float rms = sqrtf((float)(sum_sq / (double)mono_count));
